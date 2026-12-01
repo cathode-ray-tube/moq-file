@@ -13,6 +13,41 @@
 - Support per-track indexing and timestamp seeking.
 - Allow recording components to be written incrementally, then assembled into one file.
 
+## Getting started
+
+### 1. Clone the repository
+
+```bash
+git clone https://github.com/cathode-ray-tube/moq-file.git
+cd moq-file
+```
+
+### 2. Build the Rust recorder
+
+```bash
+cd rs
+cargo build --release
+```
+
+### 3. Record a broadcast
+
+```bash
+cargo run --release -- record <relay-url> <broadcast-name>
+```
+
+Replace `<relay-url>` and `<broadcast-name>` with the relay URL and broadcast name you want to record.
+
+To choose the output file:
+
+```bash
+cargo run --release -- record <relay-url> <broadcast-name> \
+  --output recordings/output.moq
+```
+
+Press **Ctrl-C** in the running terminal to stop recording and finalize the output file.
+
+For complete setup, usage, output-file, and troubleshooting instructions, see [`rs/README.md`](rs/README.md).
+
 ## File layout
 
 A finalized `{broadcast_name}.moq` file contains a header, metadata, and the data sections referenced by that metadata:
