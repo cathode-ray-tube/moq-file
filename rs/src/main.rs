@@ -121,9 +121,7 @@ async fn main() -> Result<()> {
                 .context("initializing subscriber client")?;
 
             let connection = client.with_subscriber(origin).connect(url);
-
-            let recording =
-                record_broadcast(consumer, &broadcast_name, &temp_dir, &output);
+            let recording = record_broadcast(consumer, &broadcast_name, &temp_dir, &output);
 
             tokio::select! {
                 result = recording => {
@@ -334,6 +332,10 @@ async fn record_track(
             break;
         };
 
+        // Hold a complete group in memory until it ends normally. If it is
+        // superseded (Old), discard it so no partial group reaches the files.
+        let mut buffered_group: Vec<(u64, Vec<u8>)> = Vec::new();
+
         loop {
             let frame_result = tokio::select! {
                 changed = stop.changed() => {
@@ -345,30 +347,47 @@ async fn record_track(
                 result = group.read_frame() => result,
             };
 
-            let Some(frame) = frame_result
-                .with_context(|| format!("reading frame for {}", frames_path.display()))?
-            else {
-                break;
+            let frame = match frame_result {
+                Ok(Some(frame)) => frame,
+                Ok(None) => break,
+                Err(moq_net::Error::Old) => {
+                    eprintln!(
+                        "{}: discarded superseded group",
+                        frames_path.display()
+                    );
+                    continue 'recording;
+                }
+                Err(err) => {
+                    return Err(err)
+                        .with_context(|| format!("reading frame for {}", frames_path.display()));
+                }
             };
 
             let timestamp = frame.timestamp.value();
             let payload_len = u64::try_from(frame.payload.len())
                 .context("frame payload too large")?;
-            let encoded_len = 16_u64
-                .checked_add(payload_len)
-                .ok_or_else(|| anyhow!("encoded frame length overflow"))?;
+
+            let mut encoded = Vec::new();
+            encoded.extend_from_slice(&timestamp.to_be_bytes());
+            encoded.extend_from_slice(&payload_len.to_be_bytes());
+            encoded.extend_from_slice(&frame.payload);
+
+            buffered_group.push((timestamp, encoded));
+        }
+
+        // Commit this group's frames and index entries only after the group
+        // completed normally.
+        for (timestamp, encoded) in buffered_group {
+            let encoded_len = u64::try_from(encoded.len())
+                .context("encoded frame too large")?;
 
             if let Some(index) = index.as_mut() {
-                // Index entry: timestamp | frame offset | encoded frame length.
                 index.write_all(&timestamp.to_be_bytes())?;
                 index.write_all(&frame_offset.to_be_bytes())?;
                 index.write_all(&encoded_len.to_be_bytes())?;
             }
 
-            // Frame encoding: timestamp | payload length | payload.
-            frames.write_all(&timestamp.to_be_bytes())?;
-            frames.write_all(&payload_len.to_be_bytes())?;
-            frames.write_all(&frame.payload)?;
+            frames.write_all(&encoded)?;
 
             frame_offset = frame_offset
                 .checked_add(encoded_len)
@@ -391,7 +410,6 @@ async fn record_track(
         }
     }
 
-    // Flush whatever remains in the buffers when the track ends or Ctrl-C arrives.
     frames.flush()?;
 
     if let Some(index) = index.as_mut() {
@@ -519,7 +537,6 @@ fn finalize(
         copy_file(&section.path, &mut out)?;
     }
 
-    // Integrity trailer: marker, length, then JSON integrity data.
     out.write_all(b"MOQHASH")?;
     out.write_all(
         &u64::try_from(integrity_bytes.len())
