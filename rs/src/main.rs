@@ -8,12 +8,12 @@ use std::{
     io::{BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
 };
-use tokio::task::JoinSet;
+use tokio::{sync::watch, task::JoinSet};
 
 const MAGIC: &[u8; 7] = b"MOQFILE";
 const VERSION: u32 = 1;
 const CATALOG_TRACK: &str = "catalog.json";
-const PROGRESS_INTERVAL: u64 = 1_000;
+const FLUSH_EVERY_FRAMES: u64 = 100;
 
 #[derive(Parser)]
 #[command(name = "moq-file", about = "Record raw frames from a MoQ broadcast")]
@@ -122,12 +122,8 @@ async fn main() -> Result<()> {
 
             let connection = client.with_subscriber(origin).connect(url);
 
-            let recording = record_broadcast(
-                consumer,
-                &broadcast_name,
-                &temp_dir,
-                &output,
-            );
+            let recording =
+                record_broadcast(consumer, &broadcast_name, &temp_dir, &output);
 
             tokio::select! {
                 result = recording => {
@@ -136,7 +132,9 @@ async fn main() -> Result<()> {
                 }
                 result = connection.closed() => {
                     result.context("relay connection closed")?;
-                    return Err(anyhow!("relay connection ended before recording completed"));
+                    return Err(anyhow!(
+                        "relay connection ended before recording completed"
+                    ));
                 }
             }
         }
@@ -186,11 +184,14 @@ async fn record_broadcast(
         .track(CATALOG_TRACK)
         .context("looking up catalog track")?;
 
+    let (stop_tx, stop_rx) = watch::channel(false);
     let mut tasks = JoinSet::new();
+
     tasks.spawn(record_track(
         catalog_track,
         catalog_path.clone(),
         None,
+        stop_rx.clone(),
     ));
 
     let mut video_tracks = Vec::new();
@@ -201,6 +202,7 @@ async fn record_broadcast(
 
     for track_name in info.video.renditions.keys() {
         let track_name = track_name.to_string();
+
         let track = broadcast
             .track(&track_name)
             .with_context(|| format!("looking up video track `{track_name}`"))?;
@@ -223,15 +225,35 @@ async fn record_broadcast(
             track,
             frames_path.clone(),
             Some(index_path.clone()),
+            stop_rx.clone(),
         ));
 
         video_tracks.push((track_name, index_path, frames_path));
     }
 
-    eprintln!("Recorder tasks started. Temporary files will grow as data arrives.");
+    eprintln!("Recorder tasks started.");
+    eprintln!("Press Ctrl-C to stop recording and finalize.");
 
-    while let Some(result) = tasks.join_next().await {
-        result.context("track recorder task panicked")??;
+    let mut stop_requested = false;
+
+    loop {
+        tokio::select! {
+            signal = tokio::signal::ctrl_c(), if !stop_requested => {
+                signal.context("waiting for Ctrl-C")?;
+                eprintln!("Ctrl-C received; stopping recorders and finalizing...");
+                let _ = stop_tx.send(true);
+                stop_requested = true;
+            }
+
+            result = tasks.join_next() => {
+                match result {
+                    Some(result) => {
+                        result.context("track recorder task panicked")??;
+                    }
+                    None => break,
+                }
+            }
+        }
     }
 
     eprintln!("All recorder tasks ended; preparing final container.");
@@ -268,7 +290,10 @@ async fn record_track(
     track: moq_net::track::Consumer,
     frames_path: PathBuf,
     index_path: Option<PathBuf>,
+    mut stop: watch::Receiver<bool>,
 ) -> Result<()> {
+    eprintln!("Subscribing; output: {}", frames_path.display());
+
     let mut subscriber = track
         .subscribe(Subscription::default())
         .await
@@ -292,16 +317,40 @@ async fn record_track(
     let mut frame_offset = 0_u64;
     let mut frame_count = 0_u64;
 
-    while let Some(mut group) = subscriber
-        .recv_group()
-        .await
-        .with_context(|| format!("receiving group for {}", frames_path.display()))?
-    {
-        while let Some(frame) = group
-            .read_frame()
-            .await
-            .with_context(|| format!("reading frame for {}", frames_path.display()))?
-        {
+    'recording: loop {
+        let group_result = tokio::select! {
+            changed = stop.changed() => {
+                if changed.is_err() || *stop.borrow() {
+                    break 'recording;
+                }
+                continue 'recording;
+            }
+            result = subscriber.recv_group() => result,
+        };
+
+        let Some(mut group) = group_result
+            .with_context(|| format!("receiving group for {}", frames_path.display()))?
+        else {
+            break;
+        };
+
+        loop {
+            let frame_result = tokio::select! {
+                changed = stop.changed() => {
+                    if changed.is_err() || *stop.borrow() {
+                        break 'recording;
+                    }
+                    continue 'recording;
+                }
+                result = group.read_frame() => result,
+            };
+
+            let Some(frame) = frame_result
+                .with_context(|| format!("reading frame for {}", frames_path.display()))?
+            else {
+                break;
+            };
+
             let timestamp = frame.timestamp.value();
             let payload_len = u64::try_from(frame.payload.len())
                 .context("frame payload too large")?;
@@ -327,7 +376,13 @@ async fn record_track(
 
             frame_count += 1;
 
-            if frame_count == 1 || frame_count % PROGRESS_INTERVAL == 0 {
+            if frame_count % FLUSH_EVERY_FRAMES == 0 {
+                frames.flush()?;
+
+                if let Some(index) = index.as_mut() {
+                    index.flush()?;
+                }
+
                 eprintln!(
                     "{}: {frame_count} frames recorded ({frame_offset} frame bytes)",
                     frames_path.display()
@@ -336,13 +391,15 @@ async fn record_track(
         }
     }
 
+    // Flush whatever remains in the buffers when the track ends or Ctrl-C arrives.
     frames.flush()?;
+
     if let Some(index) = index.as_mut() {
         index.flush()?;
     }
 
     eprintln!(
-        "Track ended: {} ({frame_count} frames, {frame_offset} frame bytes)",
+        "Track stopped: {} ({frame_count} frames, {frame_offset} frame bytes)",
         frames_path.display()
     );
 
@@ -493,9 +550,11 @@ fn sha256_file(path: &Path) -> Result<String> {
 
     loop {
         let count = input.read(&mut buffer)?;
+
         if count == 0 {
             break;
         }
+
         hasher.update(&buffer[..count]);
     }
 
