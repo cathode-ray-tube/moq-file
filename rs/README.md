@@ -2,6 +2,8 @@
 
 This Rust program subscribes to a MoQ broadcast, records its Hang catalog and video rendition tracks, and writes them into a `.moq` container file.
 
+> Status:  Recording functional, playback to be added
+
 ## Requirements
 
 - Rust and Cargo installed.
