@@ -13,6 +13,7 @@ use tokio::task::JoinSet;
 const MAGIC: &[u8; 7] = b"MOQFILE";
 const VERSION: u32 = 1;
 const CATALOG_TRACK: &str = "catalog.json";
+const PROGRESS_INTERVAL: u64 = 1_000;
 
 #[derive(Parser)]
 #[command(name = "moq-file", about = "Record raw frames from a MoQ broadcast")]
@@ -93,15 +94,21 @@ async fn main() -> Result<()> {
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or_else(|| Path::new("."));
+
             fs::create_dir_all(parent)
                 .with_context(|| format!("creating output directory {}", parent.display()))?;
 
-            let temp_dir = parent.join(format!(
-                ".{}.recording",
-                safe_component(&broadcast_name)
-            ));
+            let temp_dir =
+                parent.join(format!(".{}.recording", safe_component(&broadcast_name)));
+
             fs::create_dir_all(&temp_dir)
                 .with_context(|| format!("creating temporary directory {}", temp_dir.display()))?;
+
+            eprintln!("Relay: {relay_url}");
+            eprintln!("Broadcast: {broadcast_name}");
+            eprintln!("Temporary recording directory: {}", temp_dir.display());
+            eprintln!("Final output file: {}", output.display());
+            eprintln!("Connecting to relay...");
 
             let origin = moq_tokio::origin::spawn();
             let consumer = origin.consume();
@@ -113,10 +120,7 @@ async fn main() -> Result<()> {
                 .init(moq_tokio::quic::Config::default())
                 .context("initializing subscriber client")?;
 
-            // In this version, connect returns a Connection directly.
-            let connection = client
-    .with_subscriber(origin)
-    .connect(url);
+            let connection = client.with_subscriber(origin).connect(url);
 
             let recording = record_broadcast(
                 consumer,
@@ -126,7 +130,10 @@ async fn main() -> Result<()> {
             );
 
             tokio::select! {
-                result = recording => result?,
+                result = recording => {
+                    result?;
+                    eprintln!("Recording and finalization completed.");
+                }
                 result = connection.closed() => {
                     result.context("relay connection closed")?;
                     return Err(anyhow!("relay connection ended before recording completed"));
@@ -144,6 +151,8 @@ async fn record_broadcast(
     temp_dir: &Path,
     output: &Path,
 ) -> Result<()> {
+    eprintln!("Waiting for broadcast `{broadcast_name}`...");
+
     let broadcast = tokio::time::timeout(
         std::time::Duration::from_secs(30),
         origin.routed_broadcast(broadcast_name),
@@ -151,6 +160,8 @@ async fn record_broadcast(
     .await
     .context("timed out waiting for broadcast")?
     .with_context(|| format!("resolving broadcast `{broadcast_name}`"))?;
+
+    eprintln!("Broadcast found; waiting for Hang catalog...");
 
     let mut catalog = hang::Catalog::<()>::subscribe(&broadcast)
         .await
@@ -162,18 +173,31 @@ async fn record_broadcast(
         .context("reading Hang catalog")?
         .ok_or_else(|| anyhow!("catalog track ended without a catalog"))?;
 
+    eprintln!("Catalog received.");
+
     let catalog_path = temp_dir.join(format!(
         "{}.catalog.moq",
         safe_component(broadcast_name)
     ));
+
+    eprintln!("Catalog data file: {}", catalog_path.display());
+
     let catalog_track = broadcast
         .track(CATALOG_TRACK)
         .context("looking up catalog track")?;
 
     let mut tasks = JoinSet::new();
-    tasks.spawn(record_track(catalog_track, catalog_path.clone(), None));
+    tasks.spawn(record_track(
+        catalog_track,
+        catalog_path.clone(),
+        None,
+    ));
 
     let mut video_tracks = Vec::new();
+
+    if info.video.renditions.is_empty() {
+        eprintln!("Catalog contains no video renditions.");
+    }
 
     for track_name in info.video.renditions.keys() {
         let track_name = track_name.to_string();
@@ -183,12 +207,17 @@ async fn record_broadcast(
 
         let safe_track = safe_component(&track_name);
         let safe_broadcast = safe_component(broadcast_name);
+
         let frames_path = temp_dir.join(format!(
             "{safe_track}.{safe_broadcast}.frames.moq"
         ));
         let index_path = temp_dir.join(format!(
             "{safe_track}.{safe_broadcast}.index.moq"
         ));
+
+        eprintln!("Track `{track_name}`:");
+        eprintln!("  Index file:  {}", index_path.display());
+        eprintln!("  Frames file: {}", frames_path.display());
 
         tasks.spawn(record_track(
             track,
@@ -199,9 +228,13 @@ async fn record_broadcast(
         video_tracks.push((track_name, index_path, frames_path));
     }
 
+    eprintln!("Recorder tasks started. Temporary files will grow as data arrives.");
+
     while let Some(result) = tasks.join_next().await {
         result.context("track recorder task panicked")??;
     }
+
+    eprintln!("All recorder tasks ended; preparing final container.");
 
     let catalog_section = TempSection {
         name: "catalog".to_owned(),
@@ -209,6 +242,7 @@ async fn record_broadcast(
     };
 
     let mut track_sections = Vec::with_capacity(video_tracks.len());
+
     for (name, index_path, frames_path) in video_tracks {
         track_sections.push((
             name.clone(),
@@ -223,7 +257,11 @@ async fn record_broadcast(
         ));
     }
 
-    finalize(output, catalog_section, track_sections)
+    eprintln!("Writing final container: {}", output.display());
+    finalize(output, catalog_section, track_sections)?;
+    eprintln!("Final container written: {}", output.display());
+
+    Ok(())
 }
 
 async fn record_track(
@@ -249,7 +287,10 @@ async fn record_track(
         None => None,
     };
 
+    eprintln!("Subscribed; recording to {}", frames_path.display());
+
     let mut frame_offset = 0_u64;
+    let mut frame_count = 0_u64;
 
     while let Some(mut group) = subscriber
         .recv_group()
@@ -283,6 +324,15 @@ async fn record_track(
             frame_offset = frame_offset
                 .checked_add(encoded_len)
                 .ok_or_else(|| anyhow!("frames section offset overflow"))?;
+
+            frame_count += 1;
+
+            if frame_count == 1 || frame_count % PROGRESS_INTERVAL == 0 {
+                eprintln!(
+                    "{}: {frame_count} frames recorded ({frame_offset} frame bytes)",
+                    frames_path.display()
+                );
+            }
         }
     }
 
@@ -290,6 +340,11 @@ async fn record_track(
     if let Some(index) = index.as_mut() {
         index.flush()?;
     }
+
+    eprintln!(
+        "Track ended: {} ({frame_count} frames, {frame_offset} frame bytes)",
+        frames_path.display()
+    );
 
     Ok(())
 }
@@ -315,6 +370,13 @@ fn finalize(
             .with_context(|| format!("stat {}", section.path.display()))?
             .len();
 
+        eprintln!(
+            "Adding section `{}`: {} ({} bytes)",
+            section.name,
+            section.path.display(),
+            length
+        );
+
         descriptors.insert(
             section.name.clone(),
             SectionDescriptor {
@@ -334,6 +396,7 @@ fn finalize(
         .ok_or_else(|| anyhow!("catalog descriptor missing"))?;
 
     let mut track_metadata = Vec::with_capacity(tracks.len());
+
     for (name, index, frames) in &tracks {
         track_metadata.push(TrackMetadata {
             name: name.clone(),
@@ -352,10 +415,12 @@ fn finalize(
         catalog: catalog_descriptor,
         tracks: track_metadata,
     };
-    let metadata_bytes = serde_json::to_vec(&metadata)
-        .context("encoding container metadata")?;
+
+    let metadata_bytes =
+        serde_json::to_vec(&metadata).context("encoding container metadata")?;
 
     let mut hashes = Vec::with_capacity(sections.len());
+
     for section in &sections {
         hashes.push(SectionHash {
             name: section.name.clone(),
@@ -376,6 +441,7 @@ fn finalize(
         section_sha256: hashes,
         merkle_root_sha256: merkle_root,
     };
+
     let integrity_bytes =
         serde_json::to_vec(&integrity).context("encoding integrity section")?;
 
@@ -412,8 +478,10 @@ fn finalize(
 fn copy_file(path: &Path, output: &mut impl Write) -> Result<()> {
     let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let mut input = BufReader::new(file);
+
     std::io::copy(&mut input, output)
         .with_context(|| format!("copying {}", path.display()))?;
+
     Ok(())
 }
 
@@ -441,10 +509,7 @@ fn merkle_root(leaves: &[String]) -> Result<String> {
 
     let mut level = leaves
         .iter()
-        .map(|leaf| {
-            let bytes = decode_hex_32(leaf)?;
-            Ok(bytes)
-        })
+        .map(|leaf| decode_hex_32(leaf))
         .collect::<Result<Vec<[u8; 32]>>>()?;
 
     while level.len() > 1 {
@@ -476,11 +541,13 @@ fn decode_hex_32(input: &str) -> Result<[u8; 32]> {
     }
 
     let mut output = [0_u8; 32];
+
     for (i, byte) in output.iter_mut().enumerate() {
         let start = i * 2;
         *byte = u8::from_str_radix(&input[start..start + 2], 16)
             .context("decoding SHA-256 hex")?;
     }
+
     Ok(output)
 }
 
