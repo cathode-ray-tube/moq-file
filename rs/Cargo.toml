@@ -7,6 +7,7 @@ edition = "2024"
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+hang = "0.21.25"
 moq-net = "0.3.24"
 moq-tokio = "0.19.38"
 serde = { version = "1", features = ["derive"] }
