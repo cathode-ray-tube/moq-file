@@ -1,6 +1,6 @@
 # Cargo.toml
 [package]
-name = "moq-file-recorder"
+name = "moq-file"
 version = "0.1.0"
 edition = "2024"
 
