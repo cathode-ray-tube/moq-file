@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, anyhow};
+use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
 use moq_net::track::Subscription;
 use std::{
@@ -9,7 +9,6 @@ use std::{
 use tokio::task::JoinSet;
 
 const CATALOG_TRACK: &str = "catalog.json";
-const NO_TIMESTAMP: u64 = u64::MAX;
 
 #[derive(Parser)]
 #[command(name = "moq-file", about = "Record raw frames from a MoQ broadcast")]
@@ -43,7 +42,8 @@ async fn main() -> Result<()> {
                 PathBuf::from(format!("{}.moq-raw", safe_component(&broadcast_name)))
             });
 
-            fs::create_dir_all(&output)?;
+            fs::create_dir_all(&output)
+                .with_context(|| format!("creating output directory {}", output.display()))?;
 
             let origin = moq_tokio::origin::spawn();
             let consumer = origin.consume();
@@ -55,17 +55,13 @@ async fn main() -> Result<()> {
                 .init(moq_tokio::quic::Config::default())
                 .context("initializing subscriber client")?;
 
+            // `connect` returns a Connection directly; it is not a future.
             let connection = client
                 .with_subscriber(origin)
                 .connect(url)
-                .await
                 .context("connecting to relay")?;
 
-            let recording = record_broadcast(
-                consumer,
-                &broadcast_name,
-                &output,
-            );
+            let recording = record_broadcast(consumer, &broadcast_name, &output);
 
             tokio::select! {
                 result = recording => result?,
@@ -93,8 +89,7 @@ async fn record_broadcast(
     .context("timed out waiting for broadcast")?
     .with_context(|| format!("resolving broadcast `{broadcast_name}`"))?;
 
-    // Save the catalog track's frames raw. This subscription is separate from
-    // the Hang catalog reader below, which reads the catalog to find track names.
+    // Save the catalog track's frames raw.
     let catalog_track = broadcast
         .track(CATALOG_TRACK)
         .context("looking up catalog track")?;
@@ -103,7 +98,7 @@ async fn record_broadcast(
     let mut tasks = JoinSet::new();
     tasks.spawn(record_track(catalog_track, catalog_path));
 
-    // Read the catalog for track discovery. Media track payloads are not decoded.
+    // Read the catalog to discover the video track names.
     let mut catalog = hang::Catalog::<()>::subscribe(&broadcast)
         .await
         .context("subscribing to Hang catalog")?;
@@ -112,18 +107,14 @@ async fn record_broadcast(
         .next()
         .await
         .context("reading Hang catalog")?
-        .ok_or_else(|| anyhow!("catalog track ended without a catalog"))?
-        .value;
+        .ok_or_else(|| anyhow!("catalog track ended without a catalog"))?;
 
-    // The supplied example demonstrates video renditions. Add audio/other
-    // sections here once their shapes are confirmed for this Hang version.
-    for (name, config) in info.video.renditions.iter() {
-        let track_name = hang::catalog::Reference::track(config, name);
+    for track_name in info.video.renditions.keys() {
         let track = broadcast
-            .track(&track_name)
+            .track(track_name)
             .with_context(|| format!("looking up video track `{track_name}`"))?;
 
-        let path = output.join(format!("{}.frames.moq", safe_component(&track_name)));
+        let path = output.join(format!("{}.frames.moq", safe_component(track_name)));
         tasks.spawn(record_track(track, path));
     }
 
@@ -143,8 +134,8 @@ async fn record_track(
         .await
         .with_context(|| format!("subscribing to {}", path.display()))?;
 
-    let file = File::create(&path)
-        .with_context(|| format!("creating {}", path.display()))?;
+    let file =
+        File::create(&path).with_context(|| format!("creating {}", path.display()))?;
     let mut output = BufWriter::new(file);
 
     while let Some(mut group) = subscriber
