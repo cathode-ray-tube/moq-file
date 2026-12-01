@@ -115,9 +115,8 @@ async fn main() -> Result<()> {
 
             // In this version, connect returns a Connection directly.
             let connection = client
-                .with_subscriber(origin)
-                .connect(url)
-                .context("connecting to relay")?;
+    .with_subscriber(origin)
+    .connect(url);
 
             let recording = record_broadcast(
                 consumer,
