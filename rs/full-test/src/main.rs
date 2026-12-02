@@ -119,7 +119,7 @@ async fn main() -> Result<()> {
                 .init(Default::default())?;
             let connection = client
                 .with_subscriber(origin.clone())
-                .connect(url);
+                .connect(url)?;
 
             let recording = record_broadcast(
                 consumer,
@@ -163,10 +163,14 @@ async fn main() -> Result<()> {
                 .init(Default::default())?;
             let connection = client
                 .with_publisher(&origin)
-                .connect(url);
+                .connect(url)?;
 
-            let route = origin
-                .route(&route_name, moq_net::origin::RouteOptions::default())
+            let broadcast = origin
+                .create_broadcast(&route_name)
+                .context("creating replay broadcast")?;
+
+            broadcast
+                .announce(moq_net::origin::Route::default())
                 .context("announcing replay broadcast")?;
 
             // The catalog is always replayed so consumers can inspect the broadcast.
@@ -215,8 +219,7 @@ async fn main() -> Result<()> {
 
             for (source, entries) in prepared {
                 let track_info = Info::default().with_timescale(Timescale::MILLI);
-                let mut track = route
-                    .broadcast()
+                let mut track = broadcast
                     .create_track(&source.name, track_info)
                     .with_context(|| format!("creating replay track `{}`", source.name))?;
 
@@ -263,10 +266,10 @@ async fn main() -> Result<()> {
                         .await;
 
                         track
-                            .write_frame(Frame::new(
-                                Timestamp::from_millis(frame_timestamp)?,
-                                payload.into(),
-                            ))
+                            .write_frame(Frame {
+                                timestamp: Timestamp::from_millis(frame_timestamp)?,
+                                payload: payload.into(),
+                            })
                             .await?;
                     }
 
@@ -274,7 +277,7 @@ async fn main() -> Result<()> {
                 });
             }
 
-            // Keep the route and tracks alive while replay tasks run.
+            // Keep the broadcast and tracks alive while replay tasks run.
             let replay_result = async {
                 while let Some(result) = replay_tasks.join_next().await {
                     result.context("replay task panicked")??;
@@ -290,7 +293,7 @@ async fn main() -> Result<()> {
                 }
             }
 
-            route.broadcast().close();
+            broadcast.close();
         }
     }
 
