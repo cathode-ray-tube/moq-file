@@ -6,6 +6,7 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1"
+bytes = "1"
 clap = { version = "4", features = ["derive"] }
 hang = "0.21.25"
 moq-mux = "0.10.25"
