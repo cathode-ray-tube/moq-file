@@ -2,14 +2,14 @@
 
 # moq-file
 
-**moq-file** is a file format for recording a Media over QUIC (MoQ) broadcast and replaying it later. A recording preserves the catalog and complete MoQ objects, enabling real-time replay, timestamp-based seeking, and offline processing.
+**moq-file** is a file format for recording a Media over QUIC (MoQ) broadcast and replaying it later. A recording preserves the catalog and complete MoQ frames, enabling real-time replay, timestamp-based seeking, and offline processing.
 
 > **Status:** Early-stage proposal. The format and implementation may change.
 
 ## Goals
 
 - Preserve catalog messages, including catalog updates and deltas.
-- Store complete MoQ objects so a recording can be replayed.
+- Store complete MoQ frames so a recording can be replayed.
 - Support per-track indexing and timestamp seeking.
 - Allow recording components to be written incrementally, then assembled into one file.
 
