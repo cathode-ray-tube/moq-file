@@ -119,7 +119,7 @@ async fn main() -> Result<()> {
                 .init(Default::default())?;
             let connection = client
                 .with_subscriber(origin.clone())
-                .connect(url)?;
+                .connect(url);
 
             let recording = record_broadcast(
                 consumer,
@@ -163,7 +163,7 @@ async fn main() -> Result<()> {
                 .init(Default::default())?;
             let connection = client
                 .with_publisher(&origin)
-                .connect(url)?;
+                .connect(url);
 
             let broadcast = origin
                 .create_broadcast(&route_name)
@@ -220,7 +220,7 @@ async fn main() -> Result<()> {
             for (source, entries) in prepared {
                 let track_info = Info::default().with_timescale(Timescale::MILLI);
                 let mut track = broadcast
-                    .create_track(&source.name, track_info)
+                    .create_track(source.name.as_str(), track_info)
                     .with_context(|| format!("creating replay track `{}`", source.name))?;
 
                 let replay_file = file.clone();
@@ -266,11 +266,11 @@ async fn main() -> Result<()> {
                         .await;
 
                         track
-                            .write_frame(Frame {
-                                timestamp: Timestamp::from_millis(frame_timestamp)?,
-                                payload: payload.into(),
-                            })
-                            .await?;
+                           .write_frame(
+                            Timestamp::from_millis(frame_timestamp)?,
+                            payload,
+                        )?;
+
                     }
 
                     Ok::<(), anyhow::Error>(())
