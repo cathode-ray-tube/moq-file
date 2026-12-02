@@ -1,7 +1,6 @@
 use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
 use moq_net::{
-    frame::Frame,
     track::{Info, Subscription},
     Timestamp, Timescale,
 };
