@@ -1,7 +1,6 @@
 use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
 use moq_net::{
-    frame::Frame,
     track::{Info, Subscription},
     Timestamp, Timescale,
 };
@@ -187,7 +186,7 @@ async fn main() -> Result<()> {
                 catalog_encoded_len,
             )?;
 
-           let mut catalog_track = broadcast.create_track(
+           let catalog_track = broadcast.create_track(
                 hang::Catalog::DEFAULT_NAME,
                 hang::Catalog::default_track_info(),
             )?;
