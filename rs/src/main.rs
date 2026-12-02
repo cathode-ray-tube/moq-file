@@ -31,6 +31,14 @@ enum Command {
         /// Final .moq file path. Defaults to <broadcast-name>.moq.
         #[arg(short, long)]
         output: Option<PathBuf>,
+
+        /// Record only this video rendition; may be specified more than once.
+        #[arg(long = "include-track", value_name = "TRACK")]
+        include_tracks: Vec<String>,
+
+        /// Do not record this video rendition; may be specified more than once.
+        #[arg(long = "exclude-track", value_name = "TRACK")]
+        exclude_tracks: Vec<String>,
     },
 }
 
@@ -85,6 +93,8 @@ async fn main() -> Result<()> {
             relay_url,
             broadcast_name,
             output,
+            include_tracks,
+            exclude_tracks,
         } => {
             let output = output.unwrap_or_else(|| {
                 PathBuf::from(format!("{}.moq", safe_component(&broadcast_name)))
@@ -121,7 +131,14 @@ async fn main() -> Result<()> {
                 .context("initializing subscriber client")?;
 
             let connection = client.with_subscriber(origin).connect(url);
-            let recording = record_broadcast(consumer, &broadcast_name, &temp_dir, &output);
+            let recording = record_broadcast(
+                consumer,
+                &broadcast_name,
+                &temp_dir,
+                &output,
+                &include_tracks,
+                &exclude_tracks,
+            );
 
             tokio::select! {
                 result = recording => {
@@ -146,6 +163,8 @@ async fn record_broadcast(
     broadcast_name: &str,
     temp_dir: &Path,
     output: &Path,
+    include_tracks: &[String],
+    exclude_tracks: &[String],
 ) -> Result<()> {
     eprintln!("Waiting for broadcast `{broadcast_name}`...");
 
@@ -192,28 +211,49 @@ async fn record_broadcast(
         stop_rx.clone(),
     ));
 
-    let mut video_tracks = Vec::new();
+    let available_tracks: Vec<String> = info
+        .video
+        .renditions
+        .keys()
+        .map(ToString::to_string)
+        .collect();
 
-    if info.video.renditions.is_empty() {
+    if available_tracks.is_empty() {
         eprintln!("Catalog contains no video renditions.");
     }
 
-    for track_name in info.video.renditions.keys() {
-        let track_name = track_name.to_string();
+    for requested in include_tracks {
+        if !available_tracks.iter().any(|name| name == requested) {
+            eprintln!(
+                "Warning: included track `{requested}` is not a video rendition in the catalog."
+            );
+        }
+    }
 
+    let selected_tracks: Vec<&str> = available_tracks
+        .iter()
+        .map(String::as_str)
+        .filter(|name| {
+            (include_tracks.is_empty()
+                || include_tracks.iter().any(|track| track == name))
+                && !exclude_tracks.iter().any(|track| track == name)
+        })
+        .collect();
+
+    let mut video_tracks = Vec::new();
+
+    for track_name in selected_tracks {
         let track = broadcast
-            .track(&track_name)
+            .track(track_name)
             .with_context(|| format!("looking up video track `{track_name}`"))?;
 
-        let safe_track = safe_component(&track_name);
+        let safe_track = safe_component(track_name);
         let safe_broadcast = safe_component(broadcast_name);
 
-        let frames_path = temp_dir.join(format!(
-            "{safe_track}.{safe_broadcast}.frames.moq"
-        ));
-        let index_path = temp_dir.join(format!(
-            "{safe_track}.{safe_broadcast}.index.moq"
-        ));
+        let frames_path =
+            temp_dir.join(format!("{safe_track}.{safe_broadcast}.frames.moq"));
+        let index_path =
+            temp_dir.join(format!("{safe_track}.{safe_broadcast}.index.moq"));
 
         eprintln!("Track `{track_name}`:");
         eprintln!("  Index file:  {}", index_path.display());
@@ -226,7 +266,11 @@ async fn record_broadcast(
             stop_rx.clone(),
         ));
 
-        video_tracks.push((track_name, index_path, frames_path));
+        video_tracks.push((track_name.to_owned(), index_path, frames_path));
+    }
+
+    if video_tracks.is_empty() {
+        eprintln!("No video tracks selected for recording.");
     }
 
     eprintln!("Recorder tasks started.");
@@ -303,8 +347,8 @@ async fn record_track(
 
     let mut index = match index_path.as_ref() {
         Some(path) => {
-            let file = File::create(path)
-                .with_context(|| format!("creating {}", path.display()))?;
+            let file =
+                File::create(path).with_context(|| format!("creating {}", path.display()))?;
             Some(BufWriter::new(file))
         }
         None => None,
@@ -364,8 +408,8 @@ async fn record_track(
             };
 
             let timestamp = frame.timestamp.value();
-            let payload_len = u64::try_from(frame.payload.len())
-                .context("frame payload too large")?;
+            let payload_len =
+                u64::try_from(frame.payload.len()).context("frame payload too large")?;
 
             let mut encoded = Vec::new();
             encoded.extend_from_slice(&timestamp.to_be_bytes());
@@ -378,8 +422,8 @@ async fn record_track(
         // Commit this group's frames and index entries only after the group
         // completed normally.
         for (timestamp, encoded) in buffered_group {
-            let encoded_len = u64::try_from(encoded.len())
-                .context("encoded frame too large")?;
+            let encoded_len =
+                u64::try_from(encoded.len()).context("encoded frame too large")?;
 
             if let Some(index) = index.as_mut() {
                 index.write_all(&timestamp.to_be_bytes())?;
