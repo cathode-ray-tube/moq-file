@@ -14,8 +14,9 @@ use std::{
 use tokio::{sync::watch, task::JoinSet};
 
 const MAGIC: &[u8; 7] = b"MOQFILE";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const CATALOG_TRACK: &str = "catalog.json";
+const INDEX_ENTRY_SIZE: u64 = 25;
 
 #[derive(Parser)]
 #[command(name = "moq-file", about = "Record and replay MoQ broadcasts")]
@@ -87,6 +88,8 @@ struct ReplaySource {
     section: SectionDescriptor,
     index: Option<SectionDescriptor>,
 }
+
+type IndexEntry = (u64, u64, u64, bool); // timestamp, offset, encoded length, group end
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -164,29 +167,25 @@ async fn main() -> Result<()> {
                 .announce(moq_net::origin::Route::default())
                 .context("announcing replay broadcast")?;
 
-            // The catalog section contains one frame: the initial catalog JSON.
             let catalog_source = ReplaySource {
                 name: CATALOG_TRACK.to_owned(),
                 section: container.metadata.catalog.clone(),
                 index: None,
             };
             let catalog_entries = load_entries(&file, &catalog_source)?;
-            let (_, catalog_offset, catalog_encoded_len) = catalog_entries
+            let (_, catalog_offset, catalog_len, _) = catalog_entries
                 .first()
                 .copied()
                 .ok_or_else(|| anyhow!("recording has no initial catalog"))?;
-            if catalog_encoded_len < 16 {
-                return Err(anyhow!("invalid catalog frame length"));
-            }
             let catalog_json = read_frame_payload(
                 &file,
                 container.data_offset,
                 &catalog_source.section,
                 catalog_offset,
-                catalog_encoded_len,
+                catalog_len,
             )?;
 
-           let catalog_track = broadcast.create_track(
+            let catalog_track = broadcast.create_track(
                 hang::Catalog::DEFAULT_NAME,
                 hang::Catalog::default_track_info(),
             )?;
@@ -201,15 +200,16 @@ async fn main() -> Result<()> {
                 if !selected(&track.name, &include_tracks, &exclude_tracks) {
                     continue;
                 }
+
                 let source = ReplaySource {
                     name: track.name.clone(),
                     section: track.frames.clone(),
                     index: Some(track.index.clone()),
                 };
                 let entries = load_entries(&file, &source)?;
-                if let Some((timestamp, _, _)) = entries.first() {
+                if let Some(entry) = entries.first() {
                     first_timestamp =
-                        Some(first_timestamp.map_or(*timestamp, |old| old.min(*timestamp)));
+                        Some(first_timestamp.map_or(entry.0, |old| old.min(entry.0)));
                 }
                 prepared.push((source, entries));
             }
@@ -225,7 +225,7 @@ async fn main() -> Result<()> {
 
             for (source, entries) in prepared {
                 let track_info = Info::default().with_timescale(Timescale::MILLI);
-                let mut track = broadcast
+                let track = broadcast
                     .create_track(source.name.as_str(), track_info)
                     .with_context(|| format!("creating replay track `{}`", source.name))?;
 
@@ -234,10 +234,13 @@ async fn main() -> Result<()> {
 
                 replay_tasks.spawn(async move {
                     let mut input = File::open(&replay_file).context("opening replay file")?;
-                    for (timestamp, offset, encoded_len) in entries {
+                    let mut group = None;
+
+                    for (timestamp, offset, encoded_len, group_end) in entries {
                         if encoded_len < 16 {
                             return Err(anyhow!("invalid frame length"));
                         }
+
                         let frame_start = data_offset
                             .checked_add(section.offset)
                             .and_then(|v| v.checked_add(offset))
@@ -249,9 +252,9 @@ async fn main() -> Result<()> {
                         if 16_u64.checked_add(payload_len) != Some(encoded_len) {
                             return Err(anyhow!("frame length does not match index"));
                         }
-                        let payload_size =
-                            usize::try_from(payload_len).context("frame payload too large")?;
-                        let mut payload = vec![0; payload_size];
+
+                        let mut payload =
+                            vec![0; usize::try_from(payload_len).context("frame too large")?];
                         input.read_exact(&mut payload)?;
 
                         let elapsed = timestamp
@@ -261,8 +264,27 @@ async fn main() -> Result<()> {
                             playback_start + Duration::from_millis(elapsed),
                         )
                         .await;
-                        track.write_frame(Timestamp::from_millis(frame_timestamp)?, payload)?;
+
+                        if group.is_none() {
+                            group = Some(track.append_group()?);
+                        }
+
+                        group
+                            .as_mut()
+                            .expect("group was just created")
+                            .write_frame(Timestamp::from_millis(frame_timestamp)?, payload)?;
+
+                        if group_end {
+                            group.take().expect("group exists").finish()?;
+                        }
                     }
+
+                    if group.is_some() {
+                        return Err(anyhow!(
+                            "track index ends before the final group boundary"
+                        ));
+                    }
+
                     Ok::<(), anyhow::Error>(())
                 });
             }
@@ -281,127 +303,12 @@ async fn main() -> Result<()> {
                     return Err(anyhow!("relay connection closed during replay"));
                 }
             }
+
             broadcast.close();
         }
     }
+
     Ok(())
-}
-
-fn read_container(path: &Path) -> Result<Container> {
-    let mut file = File::open(path)?;
-    let mut magic = [0u8; 7];
-    file.read_exact(&mut magic)?;
-    if &magic != MAGIC {
-        return Err(anyhow!("not a MOQFILE container"));
-    }
-    let mut version = [0u8; 4];
-    file.read_exact(&mut version)?;
-    if u32::from_be_bytes(version) != VERSION {
-        return Err(anyhow!("unsupported container version"));
-    }
-    let mut metadata_len = [0u8; 8];
-    file.read_exact(&mut metadata_len)?;
-    let metadata_len = usize::try_from(u64::from_be_bytes(metadata_len))
-        .context("metadata too large")?;
-    let mut bytes = vec![0; metadata_len];
-    file.read_exact(&mut bytes)?;
-    let metadata: Metadata = serde_json::from_slice(&bytes)?;
-    Ok(Container {
-        metadata,
-        data_offset: 19 + metadata_len as u64,
-    })
-}
-
-fn load_entries(path: &Path, source: &ReplaySource) -> Result<Vec<(u64, u64, u64)>> {
-    let mut file = File::open(path)?;
-    let data_offset = container_data_offset(path)?;
-    if let Some(index) = &source.index {
-        file.seek(SeekFrom::Start(
-            data_offset
-                .checked_add(index.offset)
-                .ok_or_else(|| anyhow!("index offset overflow"))?,
-        ))?;
-        let count = index.length / 24;
-        let mut entries = Vec::with_capacity(
-            usize::try_from(count).context("too many index entries")?,
-        );
-        for _ in 0..count {
-            entries.push((read_u64(&mut file)?, read_u64(&mut file)?, read_u64(&mut file)?));
-        }
-        Ok(entries)
-    } else {
-        file.seek(SeekFrom::Start(
-            data_offset
-                .checked_add(source.section.offset)
-                .ok_or_else(|| anyhow!("catalog offset overflow"))?,
-        ))?;
-        let mut remaining = source.section.length;
-        let mut offset = 0_u64;
-        let mut entries = Vec::new();
-        while remaining >= 16 {
-            let timestamp = read_u64(&mut file)?;
-            let payload_len = read_u64(&mut file)?;
-            let encoded_len = 16_u64
-                .checked_add(payload_len)
-                .ok_or_else(|| anyhow!("catalog frame length overflow"))?;
-            if encoded_len > remaining {
-                return Err(anyhow!("truncated catalog frame"));
-            }
-            entries.push((timestamp, offset, encoded_len));
-            file.seek(SeekFrom::Current(
-                i64::try_from(payload_len).context("catalog frame too large")?,
-            ))?;
-            remaining -= encoded_len;
-            offset += encoded_len;
-        }
-        if remaining != 0 {
-            return Err(anyhow!("trailing bytes in catalog section"));
-        }
-        Ok(entries)
-    }
-}
-
-fn read_frame_payload(
-    path: &Path,
-    data_offset: u64,
-    section: &SectionDescriptor,
-    frame_offset: u64,
-    encoded_len: u64,
-) -> Result<Vec<u8>> {
-    let start = data_offset
-        .checked_add(section.offset)
-        .and_then(|v| v.checked_add(frame_offset))
-        .ok_or_else(|| anyhow!("frame offset overflow"))?;
-    let mut file = File::open(path)?;
-    file.seek(SeekFrom::Start(start))?;
-    let _timestamp = read_u64(&mut file)?;
-    let payload_len = read_u64(&mut file)?;
-    if 16_u64.checked_add(payload_len) != Some(encoded_len) {
-        return Err(anyhow!("catalog frame length does not match index"));
-    }
-    let mut payload =
-        vec![0; usize::try_from(payload_len).context("catalog payload too large")?];
-    file.read_exact(&mut payload)?;
-    Ok(payload)
-}
-
-fn container_data_offset(path: &Path) -> Result<u64> {
-    let mut file = File::open(path)?;
-    file.seek(SeekFrom::Start(11))?;
-    19_u64
-        .checked_add(read_u64(&mut file)?)
-        .ok_or_else(|| anyhow!("container data offset overflow"))
-}
-
-fn selected(name: &str, include: &[String], exclude: &[String]) -> bool {
-    (include.is_empty() || include.iter().any(|t| t == name))
-        && !exclude.iter().any(|t| t == name)
-}
-
-fn read_u64(reader: &mut impl Read) -> Result<u64> {
-    let mut bytes = [0u8; 8];
-    reader.read_exact(&mut bytes)?;
-    Ok(u64::from_be_bytes(bytes))
 }
 
 async fn record_broadcast(
@@ -433,25 +340,42 @@ async fn record_broadcast(
     let mut tasks = JoinSet::new();
     let mut tracks = Vec::new();
 
-    for name in info.video.renditions.keys().map(ToString::to_string) {
+    let track_names = info
+        .video
+        .renditions
+        .keys()
+        .chain(info.audio.renditions.keys())
+        .cloned()
+        .collect::<Vec<_>>();
+
+    for name in track_names {
         if !selected(&name, include_tracks, exclude_tracks) {
             continue;
         }
+
         let track = broadcast.track(&name)?;
         let safe_name = safe_component(&name);
         let safe_broadcast = safe_component(broadcast_name);
         let frames = temp_dir.join(format!("{safe_name}.{safe_broadcast}.frames"));
         let index = temp_dir.join(format!("{safe_name}.{safe_broadcast}.index"));
-        tasks.spawn(record_track(track, frames.clone(), Some(index.clone()), stop_rx.clone()));
+
+        tasks.spawn(record_track(
+            track,
+            frames.clone(),
+            index.clone(),
+            stop_rx.clone(),
+        ));
         tracks.push((name, index, frames));
     }
 
     eprintln!("Recording. Press Ctrl-C to stop.");
     tokio::signal::ctrl_c().await?;
     let _ = stop_tx.send(true);
+
     while let Some(result) = tasks.join_next().await {
         result.context("recorder task panicked")??;
     }
+
     finalize(output, catalog_path, tracks)?;
     Ok(())
 }
@@ -468,15 +392,12 @@ fn write_single_frame_section(path: &Path, timestamp: u64, payload: &[u8]) -> Re
 async fn record_track(
     track: moq_net::track::Consumer,
     frames_path: PathBuf,
-    index_path: Option<PathBuf>,
+    index_path: PathBuf,
     mut stop: watch::Receiver<bool>,
 ) -> Result<()> {
     let mut subscriber = track.subscribe(Subscription::default()).await?;
     let mut frames = BufWriter::new(File::create(&frames_path)?);
-    let mut index = index_path
-        .as_ref()
-        .map(|p| File::create(p).map(BufWriter::new))
-        .transpose()?;
+    let mut index = BufWriter::new(File::create(&index_path)?);
     let mut offset = 0_u64;
 
     'recording: loop {
@@ -485,7 +406,8 @@ async fn record_track(
             result = subscriber.recv_group() => result?,
         };
         let Some(mut group) = group else { break };
-        let mut buffered = Vec::new();
+
+        let mut buffered: Vec<(u64, Vec<u8>)> = Vec::new();
 
         loop {
             let frame = tokio::select! {
@@ -497,6 +419,7 @@ async fn record_track(
                     Err(err) => return Err(err.into()),
                 },
             };
+
             let timestamp = frame.timestamp.value();
             let payload_len = u64::try_from(frame.payload.len())?;
             let mut encoded = Vec::with_capacity(16 + frame.payload.len());
@@ -506,21 +429,27 @@ async fn record_track(
             buffered.push((timestamp, encoded));
         }
 
-        for (timestamp, encoded) in buffered {
-            let len = u64::try_from(encoded.len())?;
-            if let Some(index) = index.as_mut() {
-                index.write_all(&timestamp.to_be_bytes())?;
-                index.write_all(&offset.to_be_bytes())?;
-                index.write_all(&len.to_be_bytes())?;
-            }
+        if buffered.is_empty() {
+            return Err(anyhow!("received an empty group"));
+        }
+
+        let last = buffered.len() - 1;
+        for (position, (timestamp, encoded)) in buffered.into_iter().enumerate() {
+            let encoded_len = u64::try_from(encoded.len())?;
+            index.write_all(&timestamp.to_be_bytes())?;
+            index.write_all(&offset.to_be_bytes())?;
+            index.write_all(&encoded_len.to_be_bytes())?;
+            index.write_all(&[u8::from(position == last)])?;
+
             frames.write_all(&encoded)?;
-            offset = offset.checked_add(len).ok_or_else(|| anyhow!("offset overflow"))?;
+            offset = offset
+                .checked_add(encoded_len)
+                .ok_or_else(|| anyhow!("offset overflow"))?;
         }
     }
+
     frames.flush()?;
-    if let Some(index) = index.as_mut() {
-        index.flush()?;
-    }
+    index.flush()?;
     Ok(())
 }
 
@@ -533,6 +462,7 @@ fn finalize(
         name: "catalog".to_owned(),
         path: catalog_path,
     }];
+
     for (name, index, frames) in &tracks {
         sections.push(TempSection {
             name: format!("{name}:index"),
@@ -546,6 +476,7 @@ fn finalize(
 
     let mut offset = 0_u64;
     let mut descriptors = std::collections::HashMap::new();
+
     for section in &sections {
         let length = fs::metadata(&section.path)?.len();
         descriptors.insert(
@@ -556,12 +487,15 @@ fn finalize(
                 length,
             },
         );
-        offset = offset.checked_add(length).ok_or_else(|| anyhow!("size overflow"))?;
+        offset = offset
+            .checked_add(length)
+            .ok_or_else(|| anyhow!("size overflow"))?;
     }
 
     let catalog = descriptors
         .remove("catalog")
         .ok_or_else(|| anyhow!("missing catalog descriptor"))?;
+
     let track_metadata = tracks
         .iter()
         .map(|(name, _, _)| {
@@ -584,18 +518,167 @@ fn finalize(
         tracks: track_metadata,
     };
     let metadata = serde_json::to_vec(&metadata)?;
+
     let mut output = BufWriter::new(File::create(output)?);
     output.write_all(MAGIC)?;
     output.write_all(&VERSION.to_be_bytes())?;
     output.write_all(&u64::try_from(metadata.len())?.to_be_bytes())?;
     output.write_all(&metadata)?;
+
     for section in &sections {
         std::io::copy(&mut BufReader::new(File::open(&section.path)?), &mut output)?;
     }
+
     output.write_all(b"MOQHASH")?;
     output.write_all(&0_u64.to_be_bytes())?;
     output.flush()?;
     Ok(())
+}
+
+fn read_container(path: &Path) -> Result<Container> {
+    let mut file = File::open(path)?;
+    let mut magic = [0_u8; 7];
+    file.read_exact(&mut magic)?;
+    if &magic != MAGIC {
+        return Err(anyhow!("not a MOQFILE container"));
+    }
+
+    let mut version = [0_u8; 4];
+    file.read_exact(&mut version)?;
+    if u32::from_be_bytes(version) != VERSION {
+        return Err(anyhow!("unsupported container version"));
+    }
+
+    let metadata_len =
+        usize::try_from(read_u64(&mut file)?).context("metadata too large")?;
+    let mut bytes = vec![0; metadata_len];
+    file.read_exact(&mut bytes)?;
+    let metadata: Metadata = serde_json::from_slice(&bytes)?;
+
+    if metadata.container_version != VERSION {
+        return Err(anyhow!("metadata/container version mismatch"));
+    }
+
+    Ok(Container {
+        metadata,
+        data_offset: 19_u64
+            .checked_add(metadata_len as u64)
+            .ok_or_else(|| anyhow!("container data offset overflow"))?,
+    })
+}
+
+fn load_entries(path: &Path, source: &ReplaySource) -> Result<Vec<IndexEntry>> {
+    let mut file = File::open(path)?;
+    let data_offset = container_data_offset(path)?;
+
+    if let Some(index) = &source.index {
+        if index.length % INDEX_ENTRY_SIZE != 0 {
+            return Err(anyhow!("index length is not a multiple of entry size"));
+        }
+
+        let start = data_offset
+            .checked_add(index.offset)
+            .ok_or_else(|| anyhow!("index offset overflow"))?;
+        file.seek(SeekFrom::Start(start))?;
+
+        let count = index.length / INDEX_ENTRY_SIZE;
+        let capacity = usize::try_from(count).context("too many index entries")?;
+        let mut entries = Vec::with_capacity(capacity);
+
+        for _ in 0..count {
+            let timestamp = read_u64(&mut file)?;
+            let offset = read_u64(&mut file)?;
+            let encoded_len = read_u64(&mut file)?;
+            let mut flag = [0_u8; 1];
+            file.read_exact(&mut flag)?;
+            if flag[0] > 1 {
+                return Err(anyhow!("invalid group-end flag"));
+            }
+            entries.push((timestamp, offset, encoded_len, flag[0] == 1));
+        }
+
+        Ok(entries)
+    } else {
+        let start = data_offset
+            .checked_add(source.section.offset)
+            .ok_or_else(|| anyhow!("catalog offset overflow"))?;
+        file.seek(SeekFrom::Start(start))?;
+
+        let mut remaining = source.section.length;
+        let mut offset = 0_u64;
+        let mut entries = Vec::new();
+
+        while remaining >= 16 {
+            let timestamp = read_u64(&mut file)?;
+            let payload_len = read_u64(&mut file)?;
+            let encoded_len = 16_u64
+                .checked_add(payload_len)
+                .ok_or_else(|| anyhow!("catalog frame length overflow"))?;
+
+            if encoded_len > remaining {
+                return Err(anyhow!("truncated catalog frame"));
+            }
+
+            entries.push((timestamp, offset, encoded_len, true));
+            file.seek(SeekFrom::Current(
+                i64::try_from(payload_len).context("catalog frame too large")?,
+            ))?;
+            remaining -= encoded_len;
+            offset += encoded_len;
+        }
+
+        if remaining != 0 {
+            return Err(anyhow!("trailing bytes in catalog section"));
+        }
+
+        Ok(entries)
+    }
+}
+
+fn read_frame_payload(
+    path: &Path,
+    data_offset: u64,
+    section: &SectionDescriptor,
+    frame_offset: u64,
+    encoded_len: u64,
+) -> Result<Vec<u8>> {
+    let start = data_offset
+        .checked_add(section.offset)
+        .and_then(|v| v.checked_add(frame_offset))
+        .ok_or_else(|| anyhow!("frame offset overflow"))?;
+
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(start))?;
+    let _timestamp = read_u64(&mut file)?;
+    let payload_len = read_u64(&mut file)?;
+
+    if 16_u64.checked_add(payload_len) != Some(encoded_len) {
+        return Err(anyhow!("catalog frame length does not match section"));
+    }
+
+    let mut payload =
+        vec![0; usize::try_from(payload_len).context("catalog payload too large")?];
+    file.read_exact(&mut payload)?;
+    Ok(payload)
+}
+
+fn container_data_offset(path: &Path) -> Result<u64> {
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(11))?;
+    19_u64
+        .checked_add(read_u64(&mut file)?)
+        .ok_or_else(|| anyhow!("container data offset overflow"))
+}
+
+fn selected(name: &str, include: &[String], exclude: &[String]) -> bool {
+    (include.is_empty() || include.iter().any(|track| track == name))
+        && !exclude.iter().any(|track| track == name)
+}
+
+fn read_u64(reader: &mut impl Read) -> Result<u64> {
+    let mut bytes = [0_u8; 8];
+    reader.read_exact(&mut bytes)?;
+    Ok(u64::from_be_bytes(bytes))
 }
 
 fn safe_component(input: &str) -> String {
@@ -604,6 +687,7 @@ fn safe_component(input: &str) -> String {
         use std::fmt::Write as _;
         let _ = write!(output, "{byte:02x}");
     }
+
     if output.is_empty() {
         "empty".to_owned()
     } else {
