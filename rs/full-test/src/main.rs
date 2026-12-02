@@ -187,12 +187,12 @@ async fn main() -> Result<()> {
                 catalog_encoded_len,
             )?;
 
-            let mut catalog_track = broadcast.create_track(
+           let mut catalog_track = broadcast.create_track(
                 hang::Catalog::DEFAULT_NAME,
                 hang::Catalog::default_track_info(),
             )?;
-            let catalog_group =
-                catalog_track.append_group(Frame::new(Timestamp::ZERO, catalog_json.into()))?;
+            let mut catalog_group = catalog_track.append_group()?;
+            catalog_group.write_frame(Timestamp::ZERO, catalog_json)?;
             catalog_group.finish()?;
 
             let mut prepared = Vec::new();
