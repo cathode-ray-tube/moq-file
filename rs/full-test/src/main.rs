@@ -119,7 +119,7 @@ async fn main() -> Result<()> {
                 .init(Default::default())?;
             let connection = client
                 .with_subscriber(origin.clone())
-                .connect(url)
+                .connect(url);
 
             let recording = record_broadcast(
                 consumer,
@@ -163,7 +163,7 @@ async fn main() -> Result<()> {
                 .init(Default::default())?;
             let connection = client
                 .with_publisher(&origin)
-                .connect(url)
+                .connect(url);
 
             let route = origin
                 .route(&route_name, moq_net::origin::RouteOptions::default())
