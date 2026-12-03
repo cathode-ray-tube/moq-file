@@ -7,8 +7,12 @@ use moq_net::{
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
-    io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
+    io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
     time::Duration,
 };
 use tokio::{sync::watch, task::JoinSet};
@@ -91,6 +95,13 @@ struct ReplaySource {
 
 type IndexEntry = (u64, u64, u64, bool); // timestamp, offset, encoded length, group end
 
+#[derive(Default)]
+struct RecordProgress {
+    frames: AtomicU64,
+    groups: AtomicU64,
+    bytes: AtomicU64,
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     match Cli::parse().command {
@@ -147,167 +158,211 @@ async fn main() -> Result<()> {
             include_tracks,
             exclude_tracks,
         } => {
-            let route_name = broadcast_name.unwrap_or_else(|| {
-                file.file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("replay")
-                    .to_owned()
-            });
-
-            let container = read_container(&file)?;
-            let origin = moq_tokio::origin::spawn();
-            let url = url::Url::parse(&relay_url)?;
-            let client = moq_tokio::connect::Config::default().init(Default::default())?;
-            let connection = client.with_publisher(&origin).connect(url);
-
-            let broadcast = origin
-                .create_broadcast(&route_name)
-                .context("creating replay broadcast")?;
-            broadcast
-                .announce(moq_net::origin::Route::default())
-                .context("announcing replay broadcast")?;
-
-            let catalog_source = ReplaySource {
-                name: CATALOG_TRACK.to_owned(),
-                section: container.metadata.catalog.clone(),
-                index: None,
-            };
-            let catalog_entries = load_entries(&file, &catalog_source)?;
-            let (_, catalog_offset, catalog_len, _) = catalog_entries
-                .first()
-                .copied()
-                .ok_or_else(|| anyhow!("recording has no initial catalog"))?;
-            let catalog_json = read_frame_payload(
-                &file,
-                container.data_offset,
-                &catalog_source.section,
-                catalog_offset,
-                catalog_len,
-            )?;
-
-            let catalog_track = broadcast.create_track(
-                hang::Catalog::DEFAULT_NAME,
-                hang::Catalog::default_track_info(),
-            )?;
-            let mut catalog_group = catalog_track.append_group()?;
-            catalog_group.write_frame(Timestamp::ZERO, catalog_json)?;
-            catalog_group.finish()?;
-
-            let mut prepared = Vec::new();
-            let mut first_timestamp: Option<u64> = None;
-
-            for track in &container.metadata.tracks {
-                if !selected(&track.name, &include_tracks, &exclude_tracks) {
-                    continue;
-                }
-
-                let source = ReplaySource {
-                    name: track.name.clone(),
-                    section: track.frames.clone(),
-                    index: Some(track.index.clone()),
-                };
-                let entries = load_entries(&file, &source)?;
-                if let Some(entry) = entries.first() {
-                    first_timestamp =
-                        Some(first_timestamp.map_or(entry.0, |old| old.min(entry.0)));
-                }
-                prepared.push((source, entries));
-            }
-
-            if prepared.is_empty() {
-                eprintln!("No data tracks selected; replaying catalog only.");
-            }
-
-            let base_timestamp = first_timestamp.unwrap_or(0);
-            let playback_start = tokio::time::Instant::now();
-            let data_offset = container.data_offset;
-            let mut replay_tasks = JoinSet::new();
-
-            for (source, entries) in prepared {
-                let track_info = Info::default().with_timescale(Timescale::MILLI);
-                let track = broadcast
-                    .create_track(source.name.as_str(), track_info)
-                    .with_context(|| format!("creating replay track `{}`", source.name))?;
-
-                let replay_file = file.clone();
-                let section = source.section.clone();
-
-                replay_tasks.spawn(async move {
-                    let mut input = File::open(&replay_file).context("opening replay file")?;
-                    let mut group = None;
-
-                    for (timestamp, offset, encoded_len, group_end) in entries {
-                        if encoded_len < 16 {
-                            return Err(anyhow!("invalid frame length"));
-                        }
-
-                        let frame_start = data_offset
-                            .checked_add(section.offset)
-                            .and_then(|v| v.checked_add(offset))
-                            .ok_or_else(|| anyhow!("frame offset overflow"))?;
-                        input.seek(SeekFrom::Start(frame_start))?;
-
-                        let frame_timestamp = read_u64(&mut input)?;
-                        let payload_len = read_u64(&mut input)?;
-                        if 16_u64.checked_add(payload_len) != Some(encoded_len) {
-                            return Err(anyhow!("frame length does not match index"));
-                        }
-
-                        let mut payload =
-                            vec![0; usize::try_from(payload_len).context("frame too large")?];
-                        input.read_exact(&mut payload)?;
-
-                        let elapsed = timestamp
-                            .checked_sub(base_timestamp)
-                            .ok_or_else(|| anyhow!("frame timestamp precedes playback start"))?;
-                        tokio::time::sleep_until(
-                            playback_start + Duration::from_millis(elapsed),
-                        )
-                        .await;
-
-                        if group.is_none() {
-                            group = Some(track.append_group()?);
-                        }
-
-                        group
-                            .as_mut()
-                            .expect("group was just created")
-                            .write_frame(Timestamp::from_millis(frame_timestamp)?, payload)?;
-
-                        if group_end {
-                            group.take().expect("group exists").finish()?;
-                        }
-                    }
-
-                    if group.is_some() {
-                        return Err(anyhow!(
-                            "track index ends before the final group boundary"
-                        ));
-                    }
-
-                    Ok::<(), anyhow::Error>(())
-                });
-            }
-
-            let replay_result = async {
-                while let Some(result) = replay_tasks.join_next().await {
-                    result.context("replay task panicked")??;
-                }
-                Ok::<(), anyhow::Error>(())
-            };
-
-            tokio::select! {
-                result = replay_result => result?,
-                result = connection.closed() => {
-                    result.context("relay connection closed")?;
-                    return Err(anyhow!("relay connection closed during replay"));
-                }
-            }
-
-            broadcast.close();
+            replay(
+                relay_url,
+                file,
+                broadcast_name,
+                include_tracks,
+                exclude_tracks,
+            )
+            .await?;
         }
     }
 
+    Ok(())
+}
+
+async fn replay(
+    relay_url: String,
+    file: PathBuf,
+    broadcast_name: Option<String>,
+    include_tracks: Vec<String>,
+    exclude_tracks: Vec<String>,
+) -> Result<()> {
+    let route_name = broadcast_name.unwrap_or_else(|| {
+        file.file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("replay")
+            .to_owned()
+    });
+
+    let container = read_container(&file)?;
+    let origin = moq_tokio::origin::spawn();
+    let url = url::Url::parse(&relay_url)?;
+    let client = moq_tokio::connect::Config::default().init(Default::default())?;
+    let connection = client.with_publisher(&origin).connect(url);
+
+    let broadcast = origin
+        .create_broadcast(&route_name)
+        .context("creating replay broadcast")?;
+    broadcast
+        .announce(moq_net::origin::Route::default())
+        .context("announcing replay broadcast")?;
+
+    let catalog_source = ReplaySource {
+        name: CATALOG_TRACK.to_owned(),
+        section: container.metadata.catalog.clone(),
+        index: None,
+    };
+    let catalog_entries = load_entries(&file, &catalog_source)?;
+    let (_, catalog_offset, catalog_len, _) = catalog_entries
+        .first()
+        .copied()
+        .ok_or_else(|| anyhow!("recording has no initial catalog"))?;
+    let catalog_json = read_frame_payload(
+        &file,
+        container.data_offset,
+        &catalog_source.section,
+        catalog_offset,
+        catalog_len,
+    )?;
+
+    let catalog_track = broadcast.create_track(
+        hang::Catalog::DEFAULT_NAME,
+        hang::Catalog::default_track_info(),
+    )?;
+    let mut catalog_group = catalog_track.append_group()?;
+    catalog_group.write_frame(Timestamp::ZERO, catalog_json)?;
+    catalog_group.finish()?;
+
+    let mut prepared = Vec::new();
+    let mut overall_min: Option<u64> = None;
+    let mut overall_max: Option<u64> = None;
+
+    for track in &container.metadata.tracks {
+        if !selected(&track.name, &include_tracks, &exclude_tracks) {
+            continue;
+        }
+
+        let source = ReplaySource {
+            name: track.name.clone(),
+            section: track.frames.clone(),
+            index: Some(track.index.clone()),
+        };
+        let entries = load_entries(&file, &source)?;
+
+        if let (Some(first), Some(last)) = (entries.first(), entries.last()) {
+            overall_min = Some(overall_min.map_or(first.0, |v| v.min(first.0)));
+            overall_max = Some(overall_max.map_or(last.0, |v| v.max(last.0)));
+        }
+
+        let duration = entries
+            .first()
+            .zip(entries.last())
+            .map(|(first, last)| last.0.saturating_sub(first.0))
+            .unwrap_or(0);
+
+        eprintln!(
+            "Track {}: {} frames, {}",
+            source.name,
+            entries.len(),
+            format_duration(duration)
+        );
+        prepared.push((source, entries));
+    }
+
+    if prepared.is_empty() {
+        eprintln!("No data tracks selected; replaying catalog only.");
+    }
+
+    let base_timestamp = overall_min.unwrap_or(0);
+    let total_duration = overall_max
+        .unwrap_or(base_timestamp)
+        .saturating_sub(base_timestamp);
+    let playback_start = tokio::time::Instant::now();
+    let data_offset = container.data_offset;
+    let mut replay_tasks = JoinSet::new();
+
+    for (source, entries) in prepared {
+        let track_info = Info::default().with_timescale(Timescale::MILLI);
+        let track = broadcast
+            .create_track(source.name.as_str(), track_info)
+            .with_context(|| format!("creating replay track `{}`", source.name))?;
+
+        let replay_file = file.clone();
+        let section = source.section.clone();
+
+        replay_tasks.spawn(async move {
+            let mut input = File::open(&replay_file).context("opening replay file")?;
+            let mut group = None;
+
+            for (timestamp, offset, encoded_len, group_end) in entries {
+                if encoded_len < 16 {
+                    return Err(anyhow!("invalid frame length"));
+                }
+
+                let frame_start = data_offset
+                    .checked_add(section.offset)
+                    .and_then(|v| v.checked_add(offset))
+                    .ok_or_else(|| anyhow!("frame offset overflow"))?;
+                input.seek(SeekFrom::Start(frame_start))?;
+
+                let frame_timestamp = read_u64(&mut input)?;
+                let payload_len = read_u64(&mut input)?;
+                if 16_u64.checked_add(payload_len) != Some(encoded_len) {
+                    return Err(anyhow!("frame length does not match index"));
+                }
+
+                let mut payload =
+                    vec![0; usize::try_from(payload_len).context("frame too large")?];
+                input.read_exact(&mut payload)?;
+
+                let elapsed = timestamp
+                    .checked_sub(base_timestamp)
+                    .ok_or_else(|| anyhow!("frame timestamp precedes playback start"))?;
+                tokio::time::sleep_until(playback_start + Duration::from_millis(elapsed)).await;
+
+                if group.is_none() {
+                    group = Some(track.append_group()?);
+                }
+
+                group
+                    .as_mut()
+                    .expect("group was just created")
+                    .write_frame(Timestamp::from_millis(frame_timestamp)?, payload)?;
+
+                if group_end {
+                    group.take().expect("group exists").finish()?;
+                }
+            }
+
+            if group.is_some() {
+                return Err(anyhow!("track index ends before final group boundary"));
+            }
+
+            Ok::<(), anyhow::Error>(())
+        });
+    }
+
+    let mut ticker = tokio::time::interval(Duration::from_secs(1));
+    let mut completed = false;
+
+    while !completed {
+        tokio::select! {
+            _ = ticker.tick() => {
+                let elapsed = playback_start.elapsed().as_millis() as u64;
+                eprint!(
+                    "\rReplay: {} / {}",
+                    format_duration(elapsed.min(total_duration)),
+                    format_duration(total_duration),
+                );
+                let _ = io::stderr().flush();
+            }
+            result = replay_tasks.join_next() => {
+                match result {
+                    Some(result) => result.context("replay task panicked")??,
+                    None => completed = true,
+                }
+            }
+            result = connection.closed() => {
+                result.context("relay connection closed")?;
+                return Err(anyhow!("relay connection closed during replay"));
+            }
+        }
+    }
+
+    eprintln!();
+    broadcast.close();
     Ok(())
 }
 
@@ -337,6 +392,7 @@ async fn record_broadcast(
     write_single_frame_section(&catalog_path, 0, catalog_json.as_ref())?;
 
     let (stop_tx, stop_rx) = watch::channel(false);
+    let progress = Arc::new(RecordProgress::default());
     let mut tasks = JoinSet::new();
     let mut tracks = Vec::new();
 
@@ -353,6 +409,7 @@ async fn record_broadcast(
             continue;
         }
 
+        eprintln!("Recording track: {name}");
         let track = broadcast.track(&name)?;
         let safe_name = safe_component(&name);
         let safe_broadcast = safe_component(broadcast_name);
@@ -364,12 +421,30 @@ async fn record_broadcast(
             frames.clone(),
             index.clone(),
             stop_rx.clone(),
+            progress.clone(),
         ));
         tracks.push((name, index, frames));
     }
 
     eprintln!("Recording. Press Ctrl-C to stop.");
-    tokio::signal::ctrl_c().await?;
+    let mut ticker = tokio::time::interval(Duration::from_secs(1));
+
+    loop {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => break,
+            _ = ticker.tick() => {
+                eprint!(
+                    "\rRecording: {} frames | {} groups | {} bytes",
+                    progress.frames.load(Ordering::Relaxed),
+                    progress.groups.load(Ordering::Relaxed),
+                    progress.bytes.load(Ordering::Relaxed),
+                );
+                let _ = io::stderr().flush();
+            }
+        }
+    }
+
+    eprintln!();
     let _ = stop_tx.send(true);
 
     while let Some(result) = tasks.join_next().await {
@@ -377,6 +452,7 @@ async fn record_broadcast(
     }
 
     finalize(output, catalog_path, tracks)?;
+    eprintln!("Saved recording: {}", output.display());
     Ok(())
 }
 
@@ -394,6 +470,7 @@ async fn record_track(
     frames_path: PathBuf,
     index_path: PathBuf,
     mut stop: watch::Receiver<bool>,
+    progress: Arc<RecordProgress>,
 ) -> Result<()> {
     let mut subscriber = track.subscribe(Subscription::default()).await?;
     let mut frames = BufWriter::new(File::create(&frames_path)?);
@@ -434,18 +511,27 @@ async fn record_track(
         }
 
         let last = buffered.len() - 1;
-        for (position, (timestamp, encoded)) in buffered.into_iter().enumerate() {
+        let mut group_bytes = 0_u64;
+
+        for (position, (timestamp, encoded)) in buffered.iter().enumerate() {
             let encoded_len = u64::try_from(encoded.len())?;
             index.write_all(&timestamp.to_be_bytes())?;
             index.write_all(&offset.to_be_bytes())?;
             index.write_all(&encoded_len.to_be_bytes())?;
             index.write_all(&[u8::from(position == last)])?;
+            frames.write_all(encoded)?;
 
-            frames.write_all(&encoded)?;
             offset = offset
                 .checked_add(encoded_len)
                 .ok_or_else(|| anyhow!("offset overflow"))?;
+            group_bytes += encoded_len;
         }
+
+        progress
+            .frames
+            .fetch_add(buffered.len() as u64, Ordering::Relaxed);
+        progress.groups.fetch_add(1, Ordering::Relaxed);
+        progress.bytes.fetch_add(group_bytes, Ordering::Relaxed);
     }
 
     frames.flush()?;
@@ -549,8 +635,7 @@ fn read_container(path: &Path) -> Result<Container> {
         return Err(anyhow!("unsupported container version"));
     }
 
-    let metadata_len =
-        usize::try_from(read_u64(&mut file)?).context("metadata too large")?;
+    let metadata_len = usize::try_from(read_u64(&mut file)?).context("metadata too large")?;
     let mut bytes = vec![0; metadata_len];
     file.read_exact(&mut bytes)?;
     let metadata: Metadata = serde_json::from_slice(&bytes)?;
@@ -582,8 +667,8 @@ fn load_entries(path: &Path, source: &ReplaySource) -> Result<Vec<IndexEntry>> {
         file.seek(SeekFrom::Start(start))?;
 
         let count = index.length / INDEX_ENTRY_SIZE;
-        let capacity = usize::try_from(count).context("too many index entries")?;
-        let mut entries = Vec::with_capacity(capacity);
+        let mut entries =
+            Vec::with_capacity(usize::try_from(count).context("too many index entries")?);
 
         for _ in 0..count {
             let timestamp = read_u64(&mut file)?;
@@ -599,10 +684,11 @@ fn load_entries(path: &Path, source: &ReplaySource) -> Result<Vec<IndexEntry>> {
 
         Ok(entries)
     } else {
-        let start = data_offset
-            .checked_add(source.section.offset)
-            .ok_or_else(|| anyhow!("catalog offset overflow"))?;
-        file.seek(SeekFrom::Start(start))?;
+        file.seek(SeekFrom::Start(
+            data_offset
+                .checked_add(source.section.offset)
+                .ok_or_else(|| anyhow!("catalog offset overflow"))?,
+        ))?;
 
         let mut remaining = source.section.length;
         let mut offset = 0_u64;
@@ -681,8 +767,22 @@ fn read_u64(reader: &mut impl Read) -> Result<u64> {
     Ok(u64::from_be_bytes(bytes))
 }
 
+fn format_duration(milliseconds: u64) -> String {
+    let total_seconds = milliseconds / 1000;
+    let hours = total_seconds / 3600;
+    let minutes = (total_seconds % 3600) / 60;
+    let seconds = total_seconds % 60;
+
+    if hours > 0 {
+        format!("{hours:02}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes:02}:{seconds:02}")
+    }
+}
+
 fn safe_component(input: &str) -> String {
     let mut output = String::new();
+
     for byte in input.as_bytes() {
         use std::fmt::Write as _;
         let _ = write!(output, "{byte:02x}");
