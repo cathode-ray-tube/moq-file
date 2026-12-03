@@ -4,7 +4,7 @@ This Rust program subscribes to a MoQ broadcast, records its Hang catalog and vi
 
 > Status:  Recording functional, playback to be added
 
-**For the latest functional features, choose the `full-test` directory in this folder**
+**For the latest functional features, choose the `full-test` implementation in this folder**
 
 ## Requirements
 
