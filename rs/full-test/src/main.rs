@@ -226,8 +226,7 @@ async fn replay(
     catalog_group.finish()?;
 
     let mut prepared = Vec::new();
-    let mut overall_min: Option<u64> = None;
-    let mut overall_max: Option<u64> = None;
+    let mut total_duration_us: u64 = 0;
 
     for track in &container.metadata.tracks {
         if !selected(&track.name, &include_tracks, &exclude_tracks) {
@@ -241,22 +240,19 @@ async fn replay(
         };
         let entries = load_entries(&file, &source)?;
 
-        if let (Some(first), Some(last)) = (entries.first(), entries.last()) {
-            overall_min = Some(overall_min.map_or(first.0, |v| v.min(first.0)));
-            overall_max = Some(overall_max.map_or(last.0, |v| v.max(last.0)));
-        }
-
-        let duration = entries
+        let duration_us = entries
             .first()
             .zip(entries.last())
             .map(|(first, last)| last.0.saturating_sub(first.0))
             .unwrap_or(0);
 
+        total_duration_us = total_duration_us.max(duration_us);
+
         eprintln!(
             "Track {}: {} frames, {}",
             source.name,
             entries.len(),
-            format_duration(duration)
+            format_duration(duration_us / 1_000),
         );
         prepared.push((source, entries));
     }
@@ -265,16 +261,12 @@ async fn replay(
         eprintln!("No data tracks selected; replaying catalog only.");
     }
 
-    let base_timestamp = overall_min.unwrap_or(0);
-    let total_duration = overall_max
-        .unwrap_or(base_timestamp)
-        .saturating_sub(base_timestamp);
     let playback_start = tokio::time::Instant::now();
     let data_offset = container.data_offset;
     let mut replay_tasks = JoinSet::new();
 
     for (source, entries) in prepared {
-        let track_info = Info::default().with_timescale(Timescale::MILLI);
+        let track_info = Info::default().with_timescale(Timescale::MICRO);
         let track = broadcast
             .create_track(source.name.as_str(), track_info)
             .with_context(|| format!("creating replay track `{}`", source.name))?;
@@ -283,10 +275,11 @@ async fn replay(
         let section = source.section.clone();
 
         replay_tasks.spawn(async move {
+            let track_start_us = entries.first().map(|entry| entry.0).unwrap_or(0);
             let mut input = File::open(&replay_file).context("opening replay file")?;
             let mut group = None;
 
-            for (timestamp, offset, encoded_len, group_end) in entries {
+            for (timestamp_us, offset, encoded_len, group_end) in entries {
                 if encoded_len < 16 {
                     return Err(anyhow!("invalid frame length"));
                 }
@@ -297,20 +290,28 @@ async fn replay(
                     .ok_or_else(|| anyhow!("frame offset overflow"))?;
                 input.seek(SeekFrom::Start(frame_start))?;
 
-                let frame_timestamp = read_u64(&mut input)?;
+                let frame_timestamp_us = read_u64(&mut input)?;
                 let payload_len = read_u64(&mut input)?;
                 if 16_u64.checked_add(payload_len) != Some(encoded_len) {
                     return Err(anyhow!("frame length does not match index"));
+                }
+
+                if frame_timestamp_us != timestamp_us {
+                    return Err(anyhow!("frame timestamp does not match index"));
                 }
 
                 let mut payload =
                     vec![0; usize::try_from(payload_len).context("frame too large")?];
                 input.read_exact(&mut payload)?;
 
-                let elapsed = timestamp
-                    .checked_sub(base_timestamp)
-                    .ok_or_else(|| anyhow!("frame timestamp precedes playback start"))?;
-                tokio::time::sleep_until(playback_start + Duration::from_millis(elapsed)).await;
+                let elapsed_us = timestamp_us
+                    .checked_sub(track_start_us)
+                    .ok_or_else(|| anyhow!("frame timestamp precedes track start"))?;
+
+                tokio::time::sleep_until(
+                    playback_start + Duration::from_micros(elapsed_us),
+                )
+                .await;
 
                 if group.is_none() {
                     group = Some(track.append_group()?);
@@ -319,7 +320,7 @@ async fn replay(
                 group
                     .as_mut()
                     .expect("group was just created")
-                    .write_frame(Timestamp::from_millis(frame_timestamp)?, payload)?;
+                    .write_frame(Timestamp::from_micros(frame_timestamp_us)?, payload)?;
 
                 if group_end {
                     group.take().expect("group exists").finish()?;
@@ -340,11 +341,11 @@ async fn replay(
     while !completed {
         tokio::select! {
             _ = ticker.tick() => {
-                let elapsed = playback_start.elapsed().as_millis() as u64;
+                let elapsed_us = playback_start.elapsed().as_micros() as u64;
                 eprint!(
                     "\rReplay: {} / {}",
-                    format_duration(elapsed.min(total_duration)),
-                    format_duration(total_duration),
+                    format_duration(elapsed_us.min(total_duration_us) / 1_000),
+                    format_duration(total_duration_us / 1_000),
                 );
                 let _ = io::stderr().flush();
             }
@@ -497,13 +498,14 @@ async fn record_track(
                 },
             };
 
-            let timestamp = frame.timestamp.value();
+            // The recording format treats the raw value as microseconds.
+            let timestamp_us = frame.timestamp.value();
             let payload_len = u64::try_from(frame.payload.len())?;
             let mut encoded = Vec::with_capacity(16 + frame.payload.len());
-            encoded.extend_from_slice(&timestamp.to_be_bytes());
+            encoded.extend_from_slice(&timestamp_us.to_be_bytes());
             encoded.extend_from_slice(&payload_len.to_be_bytes());
             encoded.extend_from_slice(&frame.payload);
-            buffered.push((timestamp, encoded));
+            buffered.push((timestamp_us, encoded));
         }
 
         if buffered.is_empty() {
@@ -513,9 +515,9 @@ async fn record_track(
         let last = buffered.len() - 1;
         let mut group_bytes = 0_u64;
 
-        for (position, (timestamp, encoded)) in buffered.iter().enumerate() {
+        for (position, (timestamp_us, encoded)) in buffered.iter().enumerate() {
             let encoded_len = u64::try_from(encoded.len())?;
-            index.write_all(&timestamp.to_be_bytes())?;
+            index.write_all(&timestamp_us.to_be_bytes())?;
             index.write_all(&offset.to_be_bytes())?;
             index.write_all(&encoded_len.to_be_bytes())?;
             index.write_all(&[u8::from(position == last)])?;
