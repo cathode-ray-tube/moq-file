@@ -52,7 +52,7 @@ cargo run --release -- replay <relay-url> recordings/output.moq
 ```
 Replay publishes the catalog and recorded tracks to the relay. By default, the replay broadcast name is derived from the file name; set one with `--broadcast-name` if needed.
 
-For track filters and more details, see [`README.md`](README.md)
+For track filters and more details, see [`README.md`](https://github.com/cathode-ray-tube/moq-file/blob/main/rs/README.md)
 
 ## File layout
 
