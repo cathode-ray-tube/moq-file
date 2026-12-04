@@ -97,7 +97,7 @@ The frames section stores complete MoQ frames, not just media payloads. The time
 
 ## Recording and finalization
 
-While recording, the recorder appends catalog messages, index entries, and complete MoQ objects to separate temporary files:
+While recording, the recorder appends catalog messages, index entries, and complete MoQ frames to separate temporary files:
 
 ```text
 {broadcast_name}.catalog.moq
