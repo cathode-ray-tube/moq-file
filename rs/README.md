@@ -8,7 +8,7 @@
 - A reachable MoQ relay
 - A broadcast available on the relay to record
 
-It can be built from the repository or installed from `crates.io`
+It can be built from the repository or installed from [`crates.io`](https://crates.io/crates/moq-file)
 
 ## Build
 
