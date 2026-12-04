@@ -86,7 +86,7 @@ Section offsets in the metadata are relative to the start of the data area: the 
 
 ## Index and frames
 
-An index entry maps a timestamp to an object in that track’s frames section:
+An index entry maps a timestamp to an frame in that track’s frames section:
 
 ```text
 timestamp | frame offset | frame length | group boundary flag
