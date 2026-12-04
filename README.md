@@ -19,13 +19,12 @@
 
 ```bash
 git clone https://github.com/cathode-ray-tube/moq-file.git
-cd moq-file
+cd moq-file/rs
 ```
 
-### 2. Build the Rust recorder
+### 2. Build
 
 ```bash
-cd rs
 cargo build --release
 ```
 
@@ -35,18 +34,23 @@ cargo build --release
 cargo run --release -- record <relay-url> <broadcast-name>
 ```
 
-Replace `<relay-url>` and `<broadcast-name>` with the relay URL and broadcast name you want to record.
-
-To choose the output file:
+Replace the placeholders with your relay URL and broadcast name. By default, the recording is saved under `recordings/`. To choose a different output file:
 
 ```bash
 cargo run --release -- record <relay-url> <broadcast-name> \
   --output recordings/output.moq
 ```
 
-Press **Ctrl-C** in the running terminal to stop recording and finalize the output file.
+Press **Ctrl-C** to stop recording and finalize the file.
 
-For complete setup, usage, output-file, including/excluding specific tracks and troubleshooting instructions, see [`rs/README.md`](rs/README.md).
+### 4. Replay a recording
+
+```bash
+cargo run --release -- replay <relay-url> recordings/output.moq
+```
+Replay publishes the catalog and recorded tracks to the relay. By default, the replay broadcast name is derived from the file name; set one with `--broadcast-name` if needed.
+
+For track filters and more details, see [`README.md`](README.md)
 
 ## File layout
 
