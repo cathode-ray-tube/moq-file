@@ -9,7 +9,7 @@
 ## Goals
 
 - Preserve catalog messages, including catalog updates and deltas.
-- Store complete MoQ frames and group-end indicators so a recording can be replayed.
+- Store complete MoQ frames and group boundaries so a recording can be replayed.
 - Support per-track indexing and timestamp seeking.
 - Allow recording components to be written incrementally, then assembled into one file.
 
