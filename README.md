@@ -46,7 +46,7 @@ cargo run --release -- record <relay-url> <broadcast-name> \
 
 Press **Ctrl-C** in the running terminal to stop recording and finalize the output file.
 
-For complete setup, usage, output-file, and troubleshooting instructions, see [`rs/README.md`](rs/README.md).
+For complete setup, usage, output-file, including/excluding specific tracks and troubleshooting instructions, see [`rs/README.md`](rs/README.md).
 
 ## File layout
 
