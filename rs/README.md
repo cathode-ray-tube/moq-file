@@ -48,7 +48,7 @@ cargo run --release -- record <relay-url> bbb.hang \
   --output recordings/bbb-hang.moq
 ```
 
-Without `--output`, the file is created in the current directory with a filename derived from the broadcast name.
+Without `--output`, the file is created in the `recordings` directory with a filename derived from the broadcast name.
 
 Press **Ctrl-C** to stop recording. Wait for the saved-recording message while the file is finalized.
 
