@@ -89,11 +89,11 @@ Section offsets in the metadata are relative to the start of the data area: the 
 An index entry maps a timestamp to an object in that track’s frames section:
 
 ```text
-timestamp | object offset | object length | group boundary flag
+timestamp | frame offset | frame length | group boundary flag
 ```
-The timestamp comes first. The object offset is relative to the beginning of that track’s frames section. The object length allows the reader to retrieve the complete stored object.
+The timestamp comes first. The frame offset is relative to the beginning of that track’s frames section. The frame length allows the reader to retrieve the complete frame.
 
-The frames section stores complete MoQ objects, not just media payloads. The timestamp’s units and meaning, the index entry’s binary encoding, and the on-disk encoding of complete MoQ objects must be defined by the container version.
+The frames section stores complete MoQ frames, not just media payloads. The timestamp’s units and meaning, the index entry’s binary encoding, and the on-disk encoding of complete MoQ frames must be defined by the container version.
 
 ## Recording and finalization
 
