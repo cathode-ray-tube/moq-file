@@ -113,8 +113,9 @@ async fn main() -> Result<()> {
             exclude_tracks,
         } => {
             let output = output.unwrap_or_else(|| {
-                PathBuf::from(format!("{}.moq", safe_component(&broadcast_name)))
-            });
+    PathBuf::from("recordings")
+        .join(format!("{}.moq", safe_component(&broadcast_name)))
+          });
             let parent = output
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
