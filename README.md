@@ -113,7 +113,7 @@ The metadata is written with the final section offsets and lengths. Track names 
 
 ## File Integrity
 
-The file is divided into sections, each hashed with SHA-256. These hashes form a Merkle tree whose root is stored in the file’s integrity metadata. Verification recomputes the root to detect corruption and identify altered sections. An optional Ed25519 signature can authenticate the root; without it, the hashes detect changes but do not prove who made them.
+The file is divided into sections, each hashed with SHA-256. These hashes form a Merkle tree whose root is stored in the file’s integrity metadata. Verification recomputes the root to detect corruption and identify altered sections. An optional Ed25519 or ML-DSA signature can authenticate the root; without it, the hashes detect changes but do not prove who made them.
 
 ## License
 
