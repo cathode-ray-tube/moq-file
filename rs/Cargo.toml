@@ -3,6 +3,18 @@
 name = "moq-file"
 version = "0.1.0"
 edition = "2024"
+description = "Record and replay MoQ broadcasts"
+license = "MIT OR Apache-2.0"
+keywords = ["moq", "streaming", "media", "recorder", "replay"]
+categories = ["command-line-utilities"]
+include = [
+    "src/**",
+    "Cargo.toml",
+    "Cargo.lock",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE-2.0",
+]
 
 [dependencies]
 anyhow = "1"
