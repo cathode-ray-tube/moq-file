@@ -73,7 +73,8 @@ A finalized `{broadcast_name}.moq` file contains a header, metadata, and the dat
 | Integrity section                |
 |  - Per-section SHA-256 hashes    |
 |  - Merkle root                   |
-|  - Optional Ed25519 signature    |
+|  - Optional Ed25519 or ML-DSA    |
+|    signature                     |
 +----------------------------------+
 ```
 
