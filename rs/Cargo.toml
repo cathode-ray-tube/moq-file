@@ -15,6 +15,7 @@ include = [
     "LICENSE-MIT",
     "LICENSE-APACHE-2.0",
 ]
+repository = "https://github.com/cathode-ray-tube/moq-file"
 
 [dependencies]
 anyhow = "1"
