@@ -89,7 +89,7 @@ Section offsets in the metadata are relative to the start of the data area: the 
 An index entry maps a timestamp to an object in that track’s frames section:
 
 ```text
-timestamp | object offset | object length
+timestamp | object offset | object length | group boundary flag
 ```
 The timestamp comes first. The object offset is relative to the beginning of that track’s frames section. The object length allows the reader to retrieve the complete stored object.
 
