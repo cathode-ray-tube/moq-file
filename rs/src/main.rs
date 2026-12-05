@@ -306,13 +306,18 @@ async fn replay(
                 input.read_exact(&mut payload)?;
 
                 let elapsed_us = timestamp_us
-                    .checked_sub(track_start_us)
-                    .ok_or_else(|| anyhow!("frame timestamp precedes track start"))?;
+    .checked_sub(track_start_us)
+    .ok_or_else(|| anyhow!("frame timestamp precedes track start"))?;
 
-                tokio::time::sleep_until(
-                    playback_start + Duration::from_micros(elapsed_us),
-                )
-                .await;
+let deadline = playback_start + Duration::from_micros(elapsed_us);
+tokio::time::sleep_until(deadline).await;
+
+let late_us = tokio::time::Instant::now()
+    .duration_since(deadline)
+    .as_micros();
+
+eprintln!("replay frame ts={timestamp_us} late_us={late_us}");
+
 
                 if group.is_none() {
                     group = Some(track.append_group()?);
