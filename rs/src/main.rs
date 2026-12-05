@@ -242,6 +242,15 @@ let catalog_payload = source_catalog_frame.payload.to_vec();
         .await
         .context("subscribing to audio track")?;
 
+    let source_info = subscriber.info().clone();
+
+eprintln!(
+    "source track info: timescale={:?}, max_age={:?}, priority={}",
+    source_info.timescale,
+    source_info.max_age,
+    source_info.priority,
+);
+
     let destination_broadcast = destination_origin
         .create_broadcast(&broadcast_name)
         .context("creating destination broadcast")?;
@@ -262,10 +271,8 @@ catalog_group.finish()?;
 
 
 
-    let destination_track = destination_broadcast.create_track(
-        AUDIO_TRACK,
-       Info::default().with_timescale(Timescale::MILLI)
-    )?;
+   let destination_track =
+    destination_broadcast.create_track(AUDIO_TRACK, source_info)?;
 
     let bridge_start = tokio::time::Instant::now();
     let mut last_send: Option<tokio::time::Instant> = None;
