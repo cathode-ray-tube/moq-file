@@ -6,6 +6,8 @@
 
 > **Status:** Early-stage proposal. The format and implementation may change. Rust version is functional. Javascript coming soon.
 
+**There is a known issue with audio stuttering, unsure of cause. Until this is resolved, `moq-file` is not usable with audio tracks.**
+
 ## Goals
 
 - Preserve catalog messages, including catalog updates and deltas.
