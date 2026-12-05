@@ -326,7 +326,7 @@ eprintln!("replay frame ts={timestamp_us} late_us={late_us}");
                 group
                     .as_mut()
                     .expect("group was just created")
-                    .write_frame(Timestamp::from_micros(frame_timestamp_us)?, payload)?;
+                    .write_frame(Timestamp::from_micros(elapsed_us)?, payload)?;
 
                 if group_end {
                     group.take().expect("group exists").finish()?;
