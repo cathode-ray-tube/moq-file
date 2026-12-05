@@ -219,6 +219,13 @@ async fn bridge(
     .await
     .context("timed out waiting for source broadcast")??;
 
+    let mut source_catalog = hang::Catalog::<()>::subscribe(&source_broadcast).await?;
+    let catalog_info = source_catalog
+        .next()
+        .await?
+        .ok_or_else(|| anyhow!("source catalog track ended without a catalog"))?;
+    let catalog_json = catalog_info.to_json()?;
+
     let source_track = source_broadcast.track(AUDIO_TRACK)?;
     let mut subscriber = source_track
         .subscribe(Subscription::default())
@@ -232,6 +239,15 @@ async fn bridge(
     destination_broadcast
         .announce(moq_net::origin::Route::default())
         .context("announcing destination broadcast")?;
+
+    let catalog_track = destination_broadcast.create_track(
+    hang::Catalog::DEFAULT_NAME,
+    hang::Catalog::default_track_info(),
+)?;
+
+let mut catalog_group = catalog_track.append_group()?;
+catalog_group.write_frame(Timestamp::ZERO, catalog_json)?;
+catalog_group.finish()?;
 
     let destination_track = destination_broadcast.create_track(
         AUDIO_TRACK,
