@@ -333,7 +333,10 @@ catalog_group.finish()?;
                         last_send = Some(now);
                     }
 
-                   pending = Some((frame.timestamp, frame.payload.to_vec()));
+                   let timestamp_us = u64::try_from(frame.timestamp.as_micros())
+    .context("source timestamp exceeds u64 microseconds")?;
+let timestamp = Timestamp::from_micros(timestamp_us)?;
+pending = Some((timestamp, frame.payload.to_vec()));
                 }
             }
         }
