@@ -494,7 +494,10 @@ async fn record_track(
                 result = group.read_frame() => match result {
                     Ok(Some(frame)) => frame,
                     Ok(None) => break,
-                    Err(moq_net::Error::Old) => continue 'recording,
+                   Err(moq_net::Error::Old) => {
+    eprintln!("Skipping old frame/group from {}", frames_path.display());
+    continue 'recording
+},
                     Err(err) => return Err(err.into()),
                 },
             };
