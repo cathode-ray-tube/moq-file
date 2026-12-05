@@ -53,6 +53,11 @@ enum Command {
         #[arg(long = "exclude-track", value_name = "TRACK")]
         exclude_tracks: Vec<String>,
     },
+        Bridge {
+        source_relay_url: String,
+        destination_relay_url: String,
+        broadcast_name: String,
+    },
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -155,6 +160,15 @@ async fn main() -> Result<()> {
             }
         }
 
+                Command::Bridge {
+            source_relay_url,
+            destination_relay_url,
+            broadcast_name,
+        } => {
+            bridge(source_relay_url, destination_relay_url, broadcast_name).await?;
+        }
+
+
         Command::Replay {
             relay_url,
             file,
@@ -175,6 +189,144 @@ async fn main() -> Result<()> {
 
     Ok(())
 }
+
+async fn bridge(
+    source_relay_url: String,
+    destination_relay_url: String,
+    broadcast_name: String,
+) -> Result<()> {
+    const AUDIO_TRACK: &str = "2.aac";
+
+    let source_origin = moq_tokio::origin::spawn();
+    let source_consumer = source_origin.consume();
+    let source_url = url::Url::parse(&source_relay_url)?;
+    let source_client = moq_tokio::connect::Config::default().init(Default::default())?;
+    let source_connection = source_client
+        .with_subscriber(source_origin.clone())
+        .connect(source_url);
+
+    let destination_origin = moq_tokio::origin::spawn();
+    let destination_url = url::Url::parse(&destination_relay_url)?;
+    let destination_client = moq_tokio::connect::Config::default().init(Default::default())?;
+    let destination_connection = destination_client
+        .with_publisher(&destination_origin)
+        .connect(destination_url);
+
+    let source_broadcast = tokio::time::timeout(
+        Duration::from_secs(30),
+        source_consumer.routed_broadcast(&broadcast_name),
+    )
+    .await
+    .context("timed out waiting for source broadcast")??;
+
+    let source_track = source_broadcast.track(AUDIO_TRACK)?;
+    let mut subscriber = source_track
+        .subscribe(Subscription::default())
+        .await
+        .context("subscribing to audio track")?;
+
+    let destination_broadcast = destination_origin
+        .create_broadcast(&broadcast_name)
+        .context("creating destination broadcast")?;
+
+    destination_broadcast
+        .announce(moq_net::origin::Route::default())
+        .context("announcing destination broadcast")?;
+
+    let destination_track = destination_broadcast.create_track(
+        AUDIO_TRACK,
+        Info::default().with_timescale(Timescale::MICRO),
+    )?;
+
+    let bridge_start = tokio::time::Instant::now();
+    let mut last_send: Option<tokio::time::Instant> = None;
+
+    eprintln!(
+        "Bridging {broadcast_name}/{AUDIO_TRACK}: \
+         {source_relay_url} -> {destination_relay_url}"
+    );
+
+    loop {
+        tokio::select! {
+            result = source_connection.closed() => {
+                result.context("source relay connection closed")?;
+                return Err(anyhow!("source relay connection closed"));
+            }
+            result = destination_connection.closed() => {
+                result.context("destination relay connection closed")?;
+                return Err(anyhow!("destination relay connection closed"));
+            }
+            group = subscriber.recv_group() => {
+                let Some(mut input_group) = group? else {
+                    break;
+                };
+
+                let mut output_group = destination_track.append_group()?;
+
+                // Keep one frame pending: only the next read tells us whether
+                // the pending frame was the group's last frame.
+                let mut pending = None;
+
+                loop {
+                    let frame = tokio::select! {
+                        result = source_connection.closed() => {
+                            result.context("source relay connection closed")?;
+                            return Err(anyhow!("source relay connection closed"));
+                        }
+                        result = destination_connection.closed() => {
+                            result.context("destination relay connection closed")?;
+                            return Err(anyhow!("destination relay connection closed"));
+                        }
+                        result = input_group.read_frame() => result?,
+                    };
+
+                    let Some(frame) = frame else {
+                        if let Some((timestamp, payload)) = pending.take() {
+                            let bytes = payload.len();
+                            let now = tokio::time::Instant::now();
+                            let elapsed_us = now.duration_since(bridge_start).as_micros();
+                            let since_last_us = last_send
+                                .map(|last| now.duration_since(last).as_micros())
+                                .unwrap_or(0);
+
+                            output_group.write_frame(timestamp, payload)?;
+                            eprintln!(
+                                "bridge send track={AUDIO_TRACK} elapsed_us={elapsed_us} \
+                                 since_last_us={since_last_us} bytes={bytes} group_end=true"
+                            );
+                            last_send = Some(now);
+                        }
+
+                        output_group.finish()?;
+                        break;
+                    };
+
+                    if let Some((timestamp, payload)) = pending.take() {
+                        let bytes = payload.len();
+                        let now = tokio::time::Instant::now();
+                        let elapsed_us = now.duration_since(bridge_start).as_micros();
+                        let since_last_us = last_send
+                            .map(|last| now.duration_since(last).as_micros())
+                            .unwrap_or(0);
+
+                        output_group.write_frame(timestamp, payload)?;
+                        eprintln!(
+                            "bridge send track={AUDIO_TRACK} elapsed_us={elapsed_us} \
+                             since_last_us={since_last_us} bytes={bytes} group_end=false"
+                        );
+                        last_send = Some(now);
+                    }
+
+                    pending = Some((frame.timestamp, frame.payload));
+                }
+            }
+        }
+    }
+
+    destination_broadcast.close();
+    Ok(())
+}
+
 
 async fn replay(
     relay_url: String,
