@@ -251,7 +251,7 @@ catalog_group.finish()?;
 
     let destination_track = destination_broadcast.create_track(
         AUDIO_TRACK,
-        Info::default().with_timescale(Timescale::MICRO),
+       Info::default().with_timescale(Timescale::MILLI)
     )?;
 
     let bridge_start = tokio::time::Instant::now();
@@ -336,7 +336,7 @@ let mut output_group = destination_track.append_group()?;
                    let timestamp_us = u64::try_from(frame.timestamp.as_micros())
     .context("source timestamp exceeds u64 microseconds")?;
 let timestamp = Timestamp::from_micros(timestamp_us)?;
-pending = Some((timestamp, frame.payload.to_vec()));
+pending = Some((frame.timestamp, frame.payload.to_vec()));
                 }
             }
         }
