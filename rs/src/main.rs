@@ -324,7 +324,7 @@ catalog_group.finish()?;
                             );
                             last_send = Some(now);
                         }
-
+                        output_group.finish()?;
                         break;
                     };
 
@@ -352,7 +352,6 @@ pending = Some((Timestamp::ZERO, frame.payload.to_vec()));
             }
         }
     }
-    output_group.finish()?;
     destination_broadcast.close();
     Ok(())
 }
