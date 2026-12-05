@@ -21,6 +21,7 @@ const MAGIC: &[u8; 7] = b"MOQFILE";
 const VERSION: u32 = 2;
 const CATALOG_TRACK: &str = "catalog.json";
 const INDEX_ENTRY_SIZE: u64 = 25;
+const REPLAY_LEAD: Duration = Duration::from_millis(300);
 
 #[derive(Parser)]
 #[command(name = "moq-file", about = "Record and replay MoQ broadcasts")]
@@ -321,11 +322,12 @@ async fn replay(
                     .ok_or_else(|| anyhow!("frame timestamp precedes track start"))?;
 
                 let deadline = playback_start + Duration::from_micros(elapsed_us);
+                let send_at = deadline.checked_sub(REPLAY_LEAD).unwrap_or(deadline);
                 tokio::time::sleep_until(deadline).await;
 
-                let late_us = tokio::time::Instant::now()
-                    .duration_since(deadline)
-                    .as_micros();
+               let late_us = tokio::time::Instant::now()
+    .duration_since(send_at)
+    .as_micros();
 
                 eprintln!(
                     "replay frame track={} media_us={} elapsed_us={} late_us={}",
