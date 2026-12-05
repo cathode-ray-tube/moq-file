@@ -218,13 +218,23 @@ async fn bridge(
     )
     .await
     .context("timed out waiting for source broadcast")??;
+// Fetch the catalog by subscribing to its track:
+let source_catalog_track = source_broadcast.track(hang::Catalog::DEFAULT_NAME)?;
+let mut source_catalog_sub =
+    source_catalog_track.subscribe(Subscription::default()).await?;
 
-    let mut source_catalog = hang::Catalog::<()>::subscribe(&source_broadcast).await?;
-    let catalog_info = source_catalog
-        .next()
-        .await?
-        .ok_or_else(|| anyhow!("source catalog track ended without a catalog"))?;
-    let catalog_json = catalog_info.to_json()?;
+let mut source_catalog_group = source_catalog_sub
+    .recv_group()
+    .await?
+    .ok_or_else(|| anyhow!("source catalog track ended without a catalog"))?;
+
+let source_catalog_frame = source_catalog_group
+    .read_frame()
+    .await?
+    .ok_or_else(|| anyhow!("source catalog group ended without a catalog frame"))?;
+
+let catalog_timestamp = source_catalog_frame.timestamp;
+let catalog_payload = source_catalog_frame.payload.to_vec();
 
     let source_track = source_broadcast.track(AUDIO_TRACK)?;
     let mut subscriber = source_track
