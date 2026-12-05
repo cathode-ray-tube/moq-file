@@ -113,13 +113,15 @@ async fn main() -> Result<()> {
             exclude_tracks,
         } => {
             let output = output.unwrap_or_else(|| {
-    PathBuf::from("recordings")
-        .join(format!("{}.moq", safe_component(&broadcast_name)))
-          });
+                PathBuf::from("recordings")
+                    .join(format!("{}.moq", safe_component(&broadcast_name)))
+            });
+
             let parent = output
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or_else(|| Path::new("."));
+
             fs::create_dir_all(parent)?;
 
             let temp_dir =
@@ -196,6 +198,7 @@ async fn replay(
     let broadcast = origin
         .create_broadcast(&route_name)
         .context("creating replay broadcast")?;
+
     broadcast
         .announce(moq_net::origin::Route::default())
         .context("announcing replay broadcast")?;
@@ -205,11 +208,13 @@ async fn replay(
         section: container.metadata.catalog.clone(),
         index: None,
     };
+
     let catalog_entries = load_entries(&file, &catalog_source)?;
     let (_, catalog_offset, catalog_len, _) = catalog_entries
         .first()
         .copied()
         .ok_or_else(|| anyhow!("recording has no initial catalog"))?;
+
     let catalog_json = read_frame_payload(
         &file,
         container.data_offset,
@@ -222,6 +227,7 @@ async fn replay(
         hang::Catalog::DEFAULT_NAME,
         hang::Catalog::default_track_info(),
     )?;
+
     let mut catalog_group = catalog_track.append_group()?;
     catalog_group.write_frame(Timestamp::ZERO, catalog_json)?;
     catalog_group.finish()?;
@@ -239,6 +245,7 @@ async fn replay(
             section: track.frames.clone(),
             index: Some(track.index.clone()),
         };
+
         let entries = load_entries(&file, &source)?;
 
         let duration_us = entries
@@ -255,6 +262,7 @@ async fn replay(
             entries.len(),
             format_duration(duration_us / 1_000),
         );
+
         prepared.push((source, entries));
     }
 
@@ -289,10 +297,12 @@ async fn replay(
                     .checked_add(section.offset)
                     .and_then(|v| v.checked_add(offset))
                     .ok_or_else(|| anyhow!("frame offset overflow"))?;
+
                 input.seek(SeekFrom::Start(frame_start))?;
 
                 let frame_timestamp_us = read_u64(&mut input)?;
                 let payload_len = read_u64(&mut input)?;
+
                 if 16_u64.checked_add(payload_len) != Some(encoded_len) {
                     return Err(anyhow!("frame length does not match index"));
                 }
@@ -303,21 +313,24 @@ async fn replay(
 
                 let mut payload =
                     vec![0; usize::try_from(payload_len).context("frame too large")?];
+
                 input.read_exact(&mut payload)?;
 
                 let elapsed_us = timestamp_us
-    .checked_sub(track_start_us)
-    .ok_or_else(|| anyhow!("frame timestamp precedes track start"))?;
+                    .checked_sub(track_start_us)
+                    .ok_or_else(|| anyhow!("frame timestamp precedes track start"))?;
 
-let deadline = playback_start + Duration::from_micros(elapsed_us);
-tokio::time::sleep_until(deadline).await;
+                let deadline = playback_start + Duration::from_micros(elapsed_us);
+                tokio::time::sleep_until(deadline).await;
 
-let late_us = tokio::time::Instant::now()
-    .duration_since(deadline)
-    .as_micros();
+                let late_us = tokio::time::Instant::now()
+                    .duration_since(deadline)
+                    .as_micros();
 
-eprintln!("replay frame ts={timestamp_us} late_us={late_us}");
-
+                eprintln!(
+                    "replay frame track={} media_us={} elapsed_us={} late_us={}",
+                    section.name, timestamp_us, elapsed_us, late_us
+                );
 
                 if group.is_none() {
                     group = Some(track.append_group()?);
@@ -400,6 +413,10 @@ async fn record_broadcast(
 
     let (stop_tx, stop_rx) = watch::channel(false);
     let progress = Arc::new(RecordProgress::default());
+
+    // Shared origin makes arrival times comparable across tracks.
+    let recording_start = Arc::new(tokio::time::Instant::now());
+
     let mut tasks = JoinSet::new();
     let mut tracks = Vec::new();
 
@@ -417,6 +434,7 @@ async fn record_broadcast(
         }
 
         eprintln!("Recording track: {name}");
+
         let track = broadcast.track(&name)?;
         let safe_name = safe_component(&name);
         let safe_broadcast = safe_component(broadcast_name);
@@ -429,7 +447,9 @@ async fn record_broadcast(
             index.clone(),
             stop_rx.clone(),
             progress.clone(),
+            recording_start.clone(),
         ));
+
         tracks.push((name, index, frames));
     }
 
@@ -460,6 +480,7 @@ async fn record_broadcast(
 
     finalize(output, catalog_path, tracks)?;
     eprintln!("Saved recording: {}", output.display());
+
     Ok(())
 }
 
@@ -478,20 +499,30 @@ async fn record_track(
     index_path: PathBuf,
     mut stop: watch::Receiver<bool>,
     progress: Arc<RecordProgress>,
+    recording_start: Arc<tokio::time::Instant>,
 ) -> Result<()> {
     let mut subscriber = track.subscribe(Subscription::default()).await?;
     let mut frames = BufWriter::new(File::create(&frames_path)?);
     let mut index = BufWriter::new(File::create(&index_path)?);
     let mut offset = 0_u64;
 
+    // Used to report gaps between groups as well as within groups.
+    let mut previous_frame: Option<(u64, u64)> = None;
+    let mut arrival_intervals_us = Vec::<u64>::new();
+
     'recording: loop {
         let group = tokio::select! {
             _ = stop.changed() => break,
             result = subscriber.recv_group() => result?,
         };
-        let Some(mut group) = group else { break };
 
-        let mut buffered: Vec<(u64, Vec<u8>)> = Vec::new();
+        let Some(mut group) = group else {
+            break;
+        };
+
+        // Tuple fields: media timestamp in microseconds, observed arrival
+        // offset in microseconds, encoded frame bytes.
+        let mut buffered: Vec<(u64, u64, Vec<u8>)> = Vec::new();
 
         loop {
             let frame = tokio::select! {
@@ -499,62 +530,94 @@ async fn record_track(
                 result = group.read_frame() => match result {
                     Ok(Some(frame)) => frame,
                     Ok(None) => break,
-                   Err(moq_net::Error::Old) => {
-    eprintln!("Skipping old frame/group from {}", frames_path.display());
-    continue 'recording
-},
+                    Err(moq_net::Error::Old) => {
+                        eprintln!("Skipping old frame/group from {}", frames_path.display());
+                        continue 'recording;
+                    }
                     Err(err) => return Err(err.into()),
                 },
             };
 
+            // This is when read_frame() returned the frame to this task.
+            // It is an application-observed arrival time, not a wire timestamp.
+            let arrival_us = recording_start.elapsed().as_micros() as u64;
+
             let timestamp_us = u64::try_from(frame.timestamp.as_micros())
-             .context("timestamp exceeds u64 microseconds")?;
-            eprintln!("raw={}, converted_to_us={}", frame.timestamp.value(), timestamp_us);
+                .context("timestamp exceeds u64 microseconds")?;
+
             let payload_len = u64::try_from(frame.payload.len())?;
             let mut encoded = Vec::with_capacity(16 + frame.payload.len());
             encoded.extend_from_slice(&timestamp_us.to_be_bytes());
             encoded.extend_from_slice(&payload_len.to_be_bytes());
             encoded.extend_from_slice(&frame.payload);
-            buffered.push((timestamp_us, encoded));
+
+            buffered.push((timestamp_us, arrival_us, encoded));
         }
 
         if buffered.is_empty() {
             return Err(anyhow!("received an empty group"));
         }
 
-        let timestamps: Vec<u64> = buffered.iter().map(|(ts, _)| *ts).collect();
-let payload_sizes: Vec<usize> = buffered
-    .iter()
-    .map(|(_, encoded)| encoded.len().saturating_sub(16))
-    .collect();
-let gaps_us: Vec<u64> = timestamps
-    .windows(2)
-    .map(|pair| pair[1].saturating_sub(pair[0]))
-    .collect();
+        let first = buffered.first().expect("group is non-empty");
+        let last = buffered.last().expect("group is non-empty");
 
-eprintln!(
-    "group: frames={}, first_us={}, last_us={}, gaps_us={:?}, payload_bytes={:?}",
-    buffered.len(),
-    timestamps[0],
-    timestamps[timestamps.len() - 1],
-    gaps_us,
-    payload_sizes,
-);
+        let media_gaps_us: Vec<u64> = buffered
+            .windows(2)
+            .map(|pair| pair[1].0.saturating_sub(pair[0].0))
+            .collect();
 
-        let last = buffered.len() - 1;
+        let within_group_arrival_gaps_us: Vec<u64> = buffered
+            .windows(2)
+            .map(|pair| pair[1].1.saturating_sub(pair[0].1))
+            .collect();
+
+        let boundary_gaps_us = previous_frame.map(|(previous_media, previous_arrival)| {
+            (
+                first.0.saturating_sub(previous_media),
+                first.1.saturating_sub(previous_arrival),
+            )
+        });
+
+        arrival_intervals_us.extend(within_group_arrival_gaps_us.iter().copied());
+
+        if let Some((_, arrival_gap)) = boundary_gaps_us {
+            arrival_intervals_us.push(arrival_gap);
+        }
+
+        eprintln!(
+            "{} group: frames={}, media_us={}..{}, arrival_us={}..{}, \
+             media_gaps_us={:?}, arrival_gaps_us={:?}, boundary_gaps_us={:?}",
+            frames_path.display(),
+            buffered.len(),
+            first.0,
+            last.0,
+            first.1,
+            last.1,
+            media_gaps_us,
+            within_group_arrival_gaps_us,
+            boundary_gaps_us,
+        );
+
+        previous_frame = Some((last.0, last.1));
+
+        let last_position = buffered.len() - 1;
         let mut group_bytes = 0_u64;
 
-        for (position, (timestamp_us, encoded)) in buffered.iter().enumerate() {
+        for (position, (timestamp_us, _arrival_us, encoded)) in
+            buffered.iter().enumerate()
+        {
             let encoded_len = u64::try_from(encoded.len())?;
+
             index.write_all(&timestamp_us.to_be_bytes())?;
             index.write_all(&offset.to_be_bytes())?;
             index.write_all(&encoded_len.to_be_bytes())?;
-            index.write_all(&[u8::from(position == last)])?;
+            index.write_all(&[u8::from(position == last_position)])?;
             frames.write_all(encoded)?;
 
             offset = offset
                 .checked_add(encoded_len)
                 .ok_or_else(|| anyhow!("offset overflow"))?;
+
             group_bytes += encoded_len;
         }
 
@@ -567,7 +630,40 @@ eprintln!(
 
     frames.flush()?;
     index.flush()?;
+
+    summarize_intervals(&frames_path, &arrival_intervals_us);
+
     Ok(())
+}
+
+fn summarize_intervals(track_path: &Path, intervals_us: &[u64]) {
+    if intervals_us.is_empty() {
+        eprintln!(
+            "{} arrival interval summary: no intervals captured",
+            track_path.display()
+        );
+        return;
+    }
+
+    let mut sorted = intervals_us.to_vec();
+    sorted.sort_unstable();
+
+    let count = sorted.len();
+    let min = sorted[0];
+    let max = sorted[count - 1];
+    let median = sorted[count / 2];
+    let average = sorted.iter().map(|&v| v as u128).sum::<u128>() / count as u128;
+
+    eprintln!(
+        "{} arrival interval summary: count={}, min={}us, median={}us, \
+         average={}us, max={}us",
+        track_path.display(),
+        count,
+        min,
+        median,
+        average,
+        max,
+    );
 }
 
 fn finalize(
@@ -596,6 +692,7 @@ fn finalize(
 
     for section in &sections {
         let length = fs::metadata(&section.path)?.len();
+
         descriptors.insert(
             section.name.clone(),
             SectionDescriptor {
@@ -604,6 +701,7 @@ fn finalize(
                 length,
             },
         );
+
         offset = offset
             .checked_add(length)
             .ok_or_else(|| anyhow!("size overflow"))?;
@@ -634,6 +732,7 @@ fn finalize(
         catalog,
         tracks: track_metadata,
     };
+
     let metadata = serde_json::to_vec(&metadata)?;
 
     let mut output = BufWriter::new(File::create(output)?);
@@ -649,26 +748,33 @@ fn finalize(
     output.write_all(b"MOQHASH")?;
     output.write_all(&0_u64.to_be_bytes())?;
     output.flush()?;
+
     Ok(())
 }
 
 fn read_container(path: &Path) -> Result<Container> {
     let mut file = File::open(path)?;
+
     let mut magic = [0_u8; 7];
     file.read_exact(&mut magic)?;
+
     if &magic != MAGIC {
         return Err(anyhow!("not a MOQFILE container"));
     }
 
     let mut version = [0_u8; 4];
     file.read_exact(&mut version)?;
+
     if u32::from_be_bytes(version) != VERSION {
         return Err(anyhow!("unsupported container version"));
     }
 
-    let metadata_len = usize::try_from(read_u64(&mut file)?).context("metadata too large")?;
+    let metadata_len =
+        usize::try_from(read_u64(&mut file)?).context("metadata too large")?;
+
     let mut bytes = vec![0; metadata_len];
     file.read_exact(&mut bytes)?;
+
     let metadata: Metadata = serde_json::from_slice(&bytes)?;
 
     if metadata.container_version != VERSION {
@@ -695,6 +801,7 @@ fn load_entries(path: &Path, source: &ReplaySource) -> Result<Vec<IndexEntry>> {
         let start = data_offset
             .checked_add(index.offset)
             .ok_or_else(|| anyhow!("index offset overflow"))?;
+
         file.seek(SeekFrom::Start(start))?;
 
         let count = index.length / INDEX_ENTRY_SIZE;
@@ -705,11 +812,14 @@ fn load_entries(path: &Path, source: &ReplaySource) -> Result<Vec<IndexEntry>> {
             let timestamp = read_u64(&mut file)?;
             let offset = read_u64(&mut file)?;
             let encoded_len = read_u64(&mut file)?;
+
             let mut flag = [0_u8; 1];
             file.read_exact(&mut flag)?;
+
             if flag[0] > 1 {
                 return Err(anyhow!("invalid group-end flag"));
             }
+
             entries.push((timestamp, offset, encoded_len, flag[0] == 1));
         }
 
@@ -728,6 +838,7 @@ fn load_entries(path: &Path, source: &ReplaySource) -> Result<Vec<IndexEntry>> {
         while remaining >= 16 {
             let timestamp = read_u64(&mut file)?;
             let payload_len = read_u64(&mut file)?;
+
             let encoded_len = 16_u64
                 .checked_add(payload_len)
                 .ok_or_else(|| anyhow!("catalog frame length overflow"))?;
@@ -737,9 +848,11 @@ fn load_entries(path: &Path, source: &ReplaySource) -> Result<Vec<IndexEntry>> {
             }
 
             entries.push((timestamp, offset, encoded_len, true));
+
             file.seek(SeekFrom::Current(
                 i64::try_from(payload_len).context("catalog frame too large")?,
             ))?;
+
             remaining -= encoded_len;
             offset += encoded_len;
         }
@@ -766,6 +879,7 @@ fn read_frame_payload(
 
     let mut file = File::open(path)?;
     file.seek(SeekFrom::Start(start))?;
+
     let _timestamp = read_u64(&mut file)?;
     let payload_len = read_u64(&mut file)?;
 
@@ -775,13 +889,16 @@ fn read_frame_payload(
 
     let mut payload =
         vec![0; usize::try_from(payload_len).context("catalog payload too large")?];
+
     file.read_exact(&mut payload)?;
+
     Ok(payload)
 }
 
 fn container_data_offset(path: &Path) -> Result<u64> {
     let mut file = File::open(path)?;
     file.seek(SeekFrom::Start(11))?;
+
     19_u64
         .checked_add(read_u64(&mut file)?)
         .ok_or_else(|| anyhow!("container data offset overflow"))
