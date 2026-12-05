@@ -486,7 +486,7 @@ async fn record_track(
         };
         let Some(mut group) = group else { break };
 
-        let mut buffered: Vec<(u128, Vec<u8>)> = Vec::new();
+        let mut buffered: Vec<(u64, Vec<u8>)> = Vec::new();
 
         loop {
             let frame = tokio::select! {
@@ -499,7 +499,8 @@ async fn record_track(
                 },
             };
 
-            let timestamp_us = frame.timestamp.as_micros();
+            let timestamp_us = u64::try_from(frame.timestamp.as_micros())
+             .context("timestamp exceeds u64 microseconds")?;
             eprintln!("raw={}, converted_to_us={}", frame.timestamp.value(), timestamp_us);
             let payload_len = u64::try_from(frame.payload.len())?;
             let mut encoded = Vec::with_capacity(16 + frame.payload.len());
