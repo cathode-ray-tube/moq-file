@@ -262,6 +262,9 @@ catalog_group.finish()?;
          {source_relay_url} -> {destination_relay_url}"
     );
 
+ // One output group for the lifetime of the audio track.
+let mut output_group = destination_track.append_group()?;
+
     loop {
         tokio::select! {
             result = source_connection.closed() => {
@@ -276,8 +279,6 @@ catalog_group.finish()?;
                 let Some(mut input_group) = group? else {
                     break;
                 };
-
-                let mut output_group = destination_track.append_group()?;
 
                 // Keep one frame pending: only the next read tells us whether
                 // the pending frame was the group's last frame.
@@ -313,7 +314,6 @@ catalog_group.finish()?;
                             last_send = Some(now);
                         }
 
-                        output_group.finish()?;
                         break;
                     };
 
@@ -341,7 +341,7 @@ pending = Some((timestamp, frame.payload.to_vec()));
             }
         }
     }
-
+    output_group.finish()?;
     destination_broadcast.close();
     Ok(())
 }
