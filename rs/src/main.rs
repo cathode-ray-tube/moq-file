@@ -336,7 +336,7 @@ let mut output_group = destination_track.append_group()?;
                    let timestamp_us = u64::try_from(frame.timestamp.as_micros())
     .context("source timestamp exceeds u64 microseconds")?;
 let timestamp = Timestamp::from_micros(timestamp_us)?;
-pending = Some((frame.timestamp, frame.payload.to_vec()));
+pending = Some((Timestamp::ZERO, frame.payload.to_vec()));
                 }
             }
         }
