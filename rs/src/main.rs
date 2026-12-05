@@ -288,6 +288,9 @@ async fn replay(
             let track_start_us = entries.first().map(|entry| entry.0).unwrap_or(0);
             let mut input = File::open(&replay_file).context("opening replay file")?;
             let mut group = None;
+            let mut group_index: u64 = 0;
+            let mut group_frames: u64 = 0;
+            let mut last_send: Option<tokio::time::Instant> = None;
 
             for (timestamp_us, offset, encoded_len, group_end) in entries {
                 if encoded_len < 16 {
@@ -323,28 +326,40 @@ async fn replay(
 
                 let deadline = playback_start + Duration::from_micros(elapsed_us);
                 let send_at = deadline.checked_sub(REPLAY_LEAD).unwrap_or(deadline);
-                tokio::time::sleep_until(deadline).await;
+                tokio::time::sleep_until(send_at).await;
 
-               let late_us = tokio::time::Instant::now()
-    .duration_since(send_at)
-    .as_micros();
+                let now = tokio::time::Instant::now();
+                let sent_us = now.duration_since(playback_start).as_micros();
+                let lead_us = deadline.saturating_duration_since(now).as_micros();
+                let send_late_us = now.saturating_duration_since(send_at).as_micros();
+                let since_last_us = last_send
+                    .map(|t| now.duration_since(t).as_micros())
+                    .unwrap_or(0);
+                last_send = Some(now);
 
                 eprintln!(
-                    "replay frame track={} media_us={} elapsed_us={} late_us={}",
-                    section.name, timestamp_us, elapsed_us, late_us
+                    "replay send track={} media_us={} sent_us={} lead_us={} send_late_us={} since_last_us={} bytes={}",
+                    section.name, timestamp_us, sent_us, lead_us, send_late_us, since_last_us, payload_len
                 );
 
                 if group.is_none() {
                     group = Some(track.append_group()?);
+                    group_index += 1;
+                    group_frames = 0;
                 }
 
                 group
                     .as_mut()
                     .expect("group was just created")
                     .write_frame(Timestamp::from_micros(elapsed_us)?, payload)?;
+                group_frames += 1;
 
                 if group_end {
                     group.take().expect("group exists").finish()?;
+                    eprintln!(
+                        "replay group track={} index={} frames={}",
+                        section.name, group_index, group_frames
+                    );
                 }
             }
 
