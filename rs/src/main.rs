@@ -499,8 +499,8 @@ async fn record_track(
                 },
             };
 
-            // The recording format treats the raw value as microseconds.
-            let timestamp_us = frame.timestamp.value();
+            let timestamp_us = frame.timestamp.as_micros();
+            eprintln!("raw={}, converted_to_us={}", frame.timestamp.value(), timestamp_us);
             let payload_len = u64::try_from(frame.payload.len())?;
             let mut encoded = Vec::with_capacity(16 + frame.payload.len());
             encoded.extend_from_slice(&timestamp_us.to_be_bytes());
