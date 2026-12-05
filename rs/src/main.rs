@@ -265,7 +265,7 @@ async fn bridge(
 
                 // Keep one frame pending: only the next read tells us whether
                 // the pending frame was the group's last frame.
-                let mut pending = None;
+               let mut pending: Option<(Timestamp, Vec<u8>)> = None;
 
                 loop {
                     let frame = tokio::select! {
@@ -317,7 +317,7 @@ async fn bridge(
                         last_send = Some(now);
                     }
 
-                    pending = Some((frame.timestamp, frame.payload));
+                   pending = Some((frame.timestamp, frame.payload.to_vec()));
                 }
             }
         }
