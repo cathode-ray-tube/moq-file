@@ -297,7 +297,6 @@ catalog_group.finish()?;
                     break;
                 };
                 let mut output_group = destination_track.append_group()?;
-                let mut pending = None;
                 // Keep one frame pending: only the next read tells us whether
                 // the pending frame was the group's last frame.
                let mut pending: Option<(Timestamp, Vec<u8>)> = None;
