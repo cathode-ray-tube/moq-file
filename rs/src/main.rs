@@ -486,7 +486,7 @@ async fn record_track(
         };
         let Some(mut group) = group else { break };
 
-        let mut buffered: Vec<(u64, Vec<u8>)> = Vec::new();
+        let mut buffered: Vec<(u128, Vec<u8>)> = Vec::new();
 
         loop {
             let frame = tokio::select! {
