@@ -517,6 +517,25 @@ async fn record_track(
             return Err(anyhow!("received an empty group"));
         }
 
+        let timestamps: Vec<u64> = buffered.iter().map(|(ts, _)| *ts).collect();
+let payload_sizes: Vec<usize> = buffered
+    .iter()
+    .map(|(_, encoded)| encoded.len().saturating_sub(16))
+    .collect();
+let gaps_us: Vec<u64> = timestamps
+    .windows(2)
+    .map(|pair| pair[1].saturating_sub(pair[0]))
+    .collect();
+
+eprintln!(
+    "group: frames={}, first_us={}, last_us={}, gaps_us={:?}, payload_bytes={:?}",
+    buffered.len(),
+    timestamps[0],
+    timestamps[timestamps.len() - 1],
+    gaps_us,
+    payload_sizes,
+);
+
         let last = buffered.len() - 1;
         let mut group_bytes = 0_u64;
 
