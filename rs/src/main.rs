@@ -250,14 +250,17 @@ let catalog_payload = source_catalog_frame.payload.to_vec();
         .announce(moq_net::origin::Route::default())
         .context("announcing destination broadcast")?;
 
-    let catalog_track = destination_broadcast.create_track(
+   // Publish the catalog captured from the source here.
+let catalog_track = destination_broadcast.create_track(
     hang::Catalog::DEFAULT_NAME,
     hang::Catalog::default_track_info(),
 )?;
 
 let mut catalog_group = catalog_track.append_group()?;
-catalog_group.write_frame(Timestamp::ZERO, catalog_json)?;
+catalog_group.write_frame(catalog_timestamp, catalog_payload)?;
 catalog_group.finish()?;
+
+
 
     let destination_track = destination_broadcast.create_track(
         AUDIO_TRACK,
