@@ -488,9 +488,14 @@ async fn record_track(
     progress: Arc<RecordProgress>,
 ) -> Result<()> {
     let mut subscriber = track.subscribe(Subscription::default()).await?;
-    let mut frames = BufWriter::new(File::create(&frames_path)?);
-    let mut index = BufWriter::new(File::create(&index_path)?);
-    let mut offset = 0_u64;
+
+let info = subscriber.info();
+eprintln!("Track info: {info:#?}");
+eprintln!("Timescale: {:?}", info.timescale);
+
+let mut frames = BufWriter::new(File::create(&frames_path)?);
+let mut index = BufWriter::new(File::create(&index_path)?);
+let mut offset = 0_u64;
 
     'recording: loop {
         let group = tokio::select! {
@@ -512,7 +517,9 @@ async fn record_track(
                 },
             };
 
-            let timestamp_us = frame.timestamp.value();
+            let timestamp = frame.timestamp.value();
+eprintln!("{timestamp}");
+
             let payload_len = u64::try_from(frame.payload.len())?;
             let mut encoded = Vec::with_capacity(16 + frame.payload.len());
             encoded.extend_from_slice(&timestamp_us.to_be_bytes());
