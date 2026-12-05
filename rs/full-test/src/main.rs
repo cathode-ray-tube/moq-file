@@ -517,8 +517,8 @@ let mut offset = 0_u64;
                 },
             };
 
-            let timestamp = frame.timestamp.value();
-eprintln!("{timestamp}");
+            let timestamp_us = frame.timestamp.value();
+eprintln!("{timestamp_us}");
 
             let payload_len = u64::try_from(frame.payload.len())?;
             let mut encoded = Vec::with_capacity(16 + frame.payload.len());
