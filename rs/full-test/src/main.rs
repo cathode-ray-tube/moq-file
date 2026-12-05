@@ -113,7 +113,8 @@ async fn main() -> Result<()> {
             exclude_tracks,
         } => {
             let output = output.unwrap_or_else(|| {
-                PathBuf::from(format!("{}.moq", safe_component(&broadcast_name)))
+                PathBuf::from("recordings")
+                    .join(format!("{}.moq", safe_component(&broadcast_name)))
             });
             let parent = output
                 .parent()
@@ -226,7 +227,7 @@ async fn replay(
     catalog_group.finish()?;
 
     let mut prepared = Vec::new();
-    let mut total_duration_us: u64 = 0;
+    let mut latest_timestamp_us: u64 = 0;
 
     for track in &container.metadata.tracks {
         if !selected(&track.name, &include_tracks, &exclude_tracks) {
@@ -246,7 +247,9 @@ async fn replay(
             .map(|(first, last)| last.0.saturating_sub(first.0))
             .unwrap_or(0);
 
-        total_duration_us = total_duration_us.max(duration_us);
+        if let Some(last) = entries.last() {
+            latest_timestamp_us = latest_timestamp_us.max(last.0);
+        }
 
         eprintln!(
             "Track {}: {} frames, {}",
@@ -261,6 +264,16 @@ async fn replay(
         eprintln!("No data tracks selected; replaying catalog only.");
     }
 
+    // Use one timeline origin across all tracks so their original start offsets
+    // are preserved during replay.
+    let common_start_us = prepared
+        .iter()
+        .filter_map(|(_, entries)| entries.first().map(|entry| entry.0))
+        .min()
+        .unwrap_or(0);
+
+    let total_duration_us = latest_timestamp_us.saturating_sub(common_start_us);
+
     let playback_start = tokio::time::Instant::now();
     let data_offset = container.data_offset;
     let mut replay_tasks = JoinSet::new();
@@ -273,9 +286,10 @@ async fn replay(
 
         let replay_file = file.clone();
         let section = source.section.clone();
+        let task_playback_start = playback_start;
+        let task_common_start_us = common_start_us;
 
         replay_tasks.spawn(async move {
-            let track_start_us = entries.first().map(|entry| entry.0).unwrap_or(0);
             let mut input = File::open(&replay_file).context("opening replay file")?;
             let mut group = None;
 
@@ -305,11 +319,11 @@ async fn replay(
                 input.read_exact(&mut payload)?;
 
                 let elapsed_us = timestamp_us
-                    .checked_sub(track_start_us)
-                    .ok_or_else(|| anyhow!("frame timestamp precedes track start"))?;
+                    .checked_sub(task_common_start_us)
+                    .ok_or_else(|| anyhow!("frame timestamp precedes common start"))?;
 
                 tokio::time::sleep_until(
-                    playback_start + Duration::from_micros(elapsed_us),
+                    task_playback_start + Duration::from_micros(elapsed_us),
                 )
                 .await;
 
@@ -498,7 +512,6 @@ async fn record_track(
                 },
             };
 
-            // The recording format treats the raw value as microseconds.
             let timestamp_us = frame.timestamp.value();
             let payload_len = u64::try_from(frame.payload.len())?;
             let mut encoded = Vec::with_capacity(16 + frame.payload.len());
