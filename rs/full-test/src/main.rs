@@ -404,6 +404,7 @@ async fn record_broadcast(
 
     let catalog_path = temp_dir.join("catalog.moq");
     let catalog_json = info.to_json()?;
+    eprintln!("CATALOG: {}", String::from_utf8_lossy(catalog_json.as_ref()));
     write_single_frame_section(&catalog_path, 0, catalog_json.as_ref())?;
 
     let (stop_tx, stop_rx) = watch::channel(false);
