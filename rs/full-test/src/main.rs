@@ -496,6 +496,7 @@ eprintln!("Timescale: {:?}", info.timescale);
 let mut frames = BufWriter::new(File::create(&frames_path)?);
 let mut index = BufWriter::new(File::create(&index_path)?);
 let mut offset = 0_u64;
+let mut dump_count = 0usize;
 
     'recording: loop {
         let group = tokio::select! {
@@ -518,6 +519,26 @@ let mut offset = 0_u64;
             };
 
             let timestamp_us = frame.timestamp.value();
+            if dump_count < 10 {
+    let payload = frame.payload.as_ref();
+    let path = format!("/tmp/moq-frame-{dump_count:02}.aac");
+
+    std::fs::write(&path, payload)?;
+
+    let hex = payload
+        .iter()
+        .take(32)
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    eprintln!(
+        "payload #{dump_count}: ts={timestamp_us} bytes={} prefix=[{hex}] file={path}",
+        payload.len(),
+    );
+
+    dump_count += 1;
+}
 eprintln!("{timestamp_us}");
 
             let payload_len = u64::try_from(frame.payload.len())?;
