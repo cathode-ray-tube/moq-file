@@ -17,7 +17,7 @@
 
 ## Getting started
 
-`moq-file` is published on [crates.io](https://crates.io/crates/moq-file). The binary can be intalled from there.  Alternatively, to build: 
+`moq-file` is published on [crates.io](https://crates.io/crates/moq-file). The binary can be installed from there.  Alternatively, to build: 
 
 ### 1. Clone the repository
 
