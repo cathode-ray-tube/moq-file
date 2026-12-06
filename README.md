@@ -4,7 +4,7 @@
 
 **moq-file** is a file format for recording a Media over QUIC (MoQ) broadcast and replaying it later. A recording preserves the catalog and complete MoQ frames, enabling real-time replay, timestamp-based seeking, and offline processing.
 
-> **Status:** Early-stage proposal. The format and implementation may change. Rust version is functional. Javascript coming soon.
+> **Status:** Early-stage proposal. The format and implementation may change. Rust version is functional (save for audio issue). Javascript coming soon.
 
 **There is a known [issue](https://github.com/cathode-ray-tube/moq-file/issues/5) with audio stuttering. Until this is resolved, `moq-file` is not usable with audio tracks.**
 
