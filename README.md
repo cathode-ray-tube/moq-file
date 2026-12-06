@@ -6,7 +6,7 @@
 
 > **Status:** Early-stage proposal. The format and implementation may change. Rust version is functional. Javascript coming soon.
 
-**There is a known issue with audio stuttering, unsure of cause. Until this is resolved, `moq-file` is not usable with audio tracks.**
+**There is a known [issue](https://github.com/cathode-ray-tube/moq-file/issues/5) with audio stuttering, unsure of cause. Until this is resolved, `moq-file` is not usable with audio tracks.**
 
 ## Goals
 
