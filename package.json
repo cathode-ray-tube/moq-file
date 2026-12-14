@@ -8,6 +8,7 @@
     "build": "npm run build --workspace=@moq-file/js",
     "check": "npm run check --workspace=@moq-file/js",
     "record": "npm run moq-file --workspace=@moq-file/js -- record",
-    "replay": "npm run moq-file --workspace=@moq-file/js -- replay"
+    "replay": "npm run moq-file --workspace=@moq-file/js -- replay",
+    "test:js": "npm run test --workspace=@moq-file/js"
   }
 }
