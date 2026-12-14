@@ -9,7 +9,8 @@
   "scripts": {
     "moq-file": "tsx src/index.ts",
     "build": "tsc -p tsconfig.json",
-    "check": "tsc --noEmit -p tsconfig.json"
+    "check": "tsc --noEmit -p tsconfig.json",
+    "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
     "@moq/net": "latest"
