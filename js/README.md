@@ -2,7 +2,7 @@
 
 A Node.js command-line implementation of [`moq-file`](https://github.com/cathode-ray-tube/moq-file) for recording and replaying MoQ broadcasts. It uses `@moq/net` to connect to a relay and stores recordings in the `.moq` container format used by the Rust implementation.
 
-> **Status:** Experimental. The TypeScript port is under development and has not yet been validated against every relay or stream. The JavaScript implementation is a Node.js CLI, not a browser implementation.
+> **Status:** Experimental. Currently under development and has not yet been validated against every relay or stream. The JavaScript implementation is a Node.js CLI, not a browser implementation.
 
 ## Requirements
 
