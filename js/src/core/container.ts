@@ -212,10 +212,22 @@ export async function loadEntries(
 				throw new Error("invalid group-end flag");
 			}
 
+			const timestamp = decodeU64(bytes, offset);
+			const frameOffset = decodeU64(bytes, offset + 8);
+			const encodedLength = decodeU64(bytes, offset + 16);
+
+			if (
+				encodedLength < FRAME_HEADER_SIZE ||
+				frameOffset > section.length ||
+				encodedLength > section.length - frameOffset
+			) {
+				throw new Error("frame index is outside its section");
+			}
+
 			entries.push({
-				timestamp: decodeU64(bytes, offset),
-				offset: decodeU64(bytes, offset + 8),
-				encodedLength: decodeU64(bytes, offset + 16),
+				timestamp,
+				offset: frameOffset,
+				encodedLength,
 				groupEnd: groupEnd === 1,
 			});
 		}
