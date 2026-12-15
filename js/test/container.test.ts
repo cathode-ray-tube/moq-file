@@ -1,26 +1,43 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
 import {
+	encodeContainerHeader,
+	encodeContainerTrailer,
 	encodeFrame,
 	encodeIndexEntry,
-	finalizeContainer,
+	encodeU32,
+	encodeU64,
 	loadEntries,
 	readContainer,
 	readFramePayload,
-	writeSingleFrame,
-} from "../src/container.js";
+} from "../src/core/container.js";
+import type { Metadata } from "../src/core/container.js";
+import { NodeFileReader } from "../src/node/io.js";
 import {
+	catalogTrackNames,
 	formatDuration,
 	safeComponent,
 	selected,
-} from "../src/tracks.js";
+} from "../src/core/tracks.js";
+
+async function withTempDir(
+	run: (directory: string) => Promise<void>,
+): Promise<void> {
+	const directory = await mkdtemp(path.join(os.tmpdir(), "moq-file-test-"));
+	try {
+		await run(directory);
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+}
 
 test("safeComponent hex-encodes UTF-8 and handles empty strings", () => {
 	assert.equal(safeComponent("audio/main"), "617564696f2f6d61696e");
+	assert.equal(safeComponent("café"), "636166c3a9");
 	assert.equal(safeComponent(""), "empty");
 });
 
@@ -32,99 +49,270 @@ test("selected applies include and exclude filters", () => {
 	assert.equal(selected("video", ["video"], ["video"]), false);
 });
 
+test("catalogTrackNames collects unique video, audio, and JSON tracks", () => {
+	assert.deepEqual(
+		catalogTrackNames({
+			video: { renditions: { video: {}, shared: {} } },
+			audio: { renditions: { audio: {}, shared: {} } },
+			json: { tracks: { metadata: {} } },
+		}),
+		["video", "shared", "audio", "metadata"],
+	);
+	assert.deepEqual(catalogTrackNames(null), []);
+	assert.deepEqual(catalogTrackNames({}), []);
+});
+
 test("formatDuration formats minute and hour durations", () => {
 	assert.equal(formatDuration(0), "00:00");
 	assert.equal(formatDuration(61_000), "01:01");
 	assert.equal(formatDuration(3_661_000), "01:01:01");
+	assert.equal(formatDuration(-1), "00:00");
+	assert.equal(formatDuration(Number.NaN), "00:00");
 });
 
 test("container round-trips catalog and indexed track frames", async () => {
-	const tempDir = await mkdtemp(path.join(os.tmpdir(), "moq-file-test-"));
-
-	try {
-		const catalogPath = path.join(tempDir, "catalog.frames");
-		const framesPath = path.join(tempDir, "video.frames");
-		const indexPath = path.join(tempDir, "video.index");
-		const outputPath = path.join(tempDir, "recording.moq");
-
+	await withTempDir(async (directory) => {
+		const outputPath = path.join(directory, "recording.moq");
 		const catalogPayload = Buffer.from(
 			'{"video":{"renditions":{"video":{}}}}',
 		);
-		await writeSingleFrame(catalogPath, 0, catalogPayload);
+		const catalogFrame = encodeFrame(0, catalogPayload);
 
-		const payload = Buffer.from("frame-payload");
-		const encodedFrame = encodeFrame(42, payload);
-		await writeFile(framesPath, encodedFrame);
-		await writeFile(
-			indexPath,
-			encodeIndexEntry({
-				timestamp: 42,
+		const trackPayload = Buffer.from("frame-payload");
+		const trackFrame = encodeFrame(42, trackPayload);
+		const trackIndex = encodeIndexEntry({
+			timestamp: 42,
+			offset: 0,
+			encodedLength: trackFrame.byteLength,
+			groupEnd: true,
+		});
+
+		const metadata: Metadata = {
+			container_version: 2,
+			catalog_format: "hang-catalog-frames",
+			catalog: {
+				name: "catalog",
 				offset: 0,
-				encodedLength: encodedFrame.length,
-				groupEnd: true,
-			}),
-		);
-
-		await finalizeContainer(outputPath, catalogPath, [
-			{ name: "video", indexPath, framesPath },
-		]);
-
-		const container = await readContainer(outputPath);
-		assert.equal(container.metadata.container_version, 2);
-		assert.equal(container.metadata.tracks.length, 1);
-		assert.equal(container.metadata.tracks[0]?.name, "video");
-
-		const catalogEntries = await loadEntries(
-			outputPath,
-			container.dataOffset,
-			container.metadata.catalog,
-		);
-		assert.equal(catalogEntries.length, 1);
-
-		const catalogFrame = await readFramePayload(
-			outputPath,
-			container.dataOffset,
-			container.metadata.catalog,
-			catalogEntries[0]!,
-		);
-		assert.deepEqual(catalogFrame, catalogPayload);
-
-		const track = container.metadata.tracks[0]!;
-		const entries = await loadEntries(
-			outputPath,
-			container.dataOffset,
-			track.frames,
-			track.index,
-		);
-		assert.deepEqual(entries, [
-			{
-				timestamp: 42,
-				offset: 0,
-				encodedLength: encodedFrame.length,
-				groupEnd: true,
+				length: catalogFrame.byteLength,
 			},
-		]);
+			tracks: [
+				{
+					name: "video",
+					index: {
+						name: "video:index",
+						offset: catalogFrame.byteLength,
+						length: trackIndex.byteLength,
+					},
+					frames: {
+						name: "video:frames",
+						offset: catalogFrame.byteLength + trackIndex.byteLength,
+						length: trackFrame.byteLength,
+					},
+				},
+			],
+		};
 
-		const trackPayload = await readFramePayload(
+		await writeFile(
 			outputPath,
-			container.dataOffset,
-			track.frames,
-			entries[0]!,
+			Buffer.concat([
+				Buffer.from(encodeContainerHeader(metadata)),
+				Buffer.from(catalogFrame),
+				Buffer.from(trackIndex),
+				Buffer.from(trackFrame),
+				Buffer.from(encodeContainerTrailer()),
+			]),
 		);
-		assert.deepEqual(trackPayload, payload);
-	} finally {
-		await rm(tempDir, { recursive: true, force: true });
-	}
+
+		const reader = await NodeFileReader.open(outputPath);
+		try {
+			const container = await readContainer(reader);
+			assert.equal(container.metadata.container_version, 2);
+			assert.equal(container.metadata.tracks.length, 1);
+			assert.equal(container.metadata.tracks[0]?.name, "video");
+
+			const catalogEntries = await loadEntries(
+				reader,
+				container.dataOffset,
+				container.metadata.catalog,
+			);
+			assert.equal(catalogEntries.length, 1);
+			assert.deepEqual(
+				await readFramePayload(
+					reader,
+					container.dataOffset,
+					container.metadata.catalog,
+					catalogEntries[0]!,
+				),
+				catalogPayload,
+			);
+
+			const track = container.metadata.tracks[0]!;
+			const entries = await loadEntries(
+				reader,
+				container.dataOffset,
+				track.frames,
+				track.index,
+			);
+			assert.deepEqual(entries, [
+				{
+					timestamp: 42,
+					offset: 0,
+					encodedLength: trackFrame.byteLength,
+					groupEnd: true,
+				},
+			]);
+			assert.deepEqual(
+				await readFramePayload(
+					reader,
+					container.dataOffset,
+					track.frames,
+					entries[0]!,
+				),
+				trackPayload,
+			);
+		} finally {
+			await reader.close();
+		}
+	});
 });
 
 test("readContainer rejects invalid magic", async () => {
-	const tempDir = await mkdtemp(path.join(os.tmpdir(), "moq-file-test-"));
-	const filePath = path.join(tempDir, "invalid.moq");
-
-	try {
+	await withTempDir(async (directory) => {
+		const filePath = path.join(directory, "invalid.moq");
 		await writeFile(filePath, "not-a-moq-file");
-		await assert.rejects(() => readContainer(filePath), /not a MOQFILE container/);
-	} finally {
-		await rm(tempDir, { recursive: true, force: true });
-	}
+
+		const reader = await NodeFileReader.open(filePath);
+		try {
+			await assert.rejects(
+				() => readContainer(reader),
+				/not a MOQFILE container/,
+			);
+		} finally {
+			await reader.close();
+		}
+	});
+});
+
+test("readContainer rejects unsupported versions and invalid metadata JSON", async () => {
+	await withTempDir(async (directory) => {
+		const unsupportedPath = path.join(directory, "unsupported.moq");
+		await writeFile(
+			unsupportedPath,
+			Buffer.concat([
+				Buffer.from("MOQFILE"),
+				Buffer.from(encodeU32(3)),
+				Buffer.from(encodeU64(0)),
+			]),
+		);
+
+		const unsupportedReader = await NodeFileReader.open(unsupportedPath);
+		try {
+			await assert.rejects(
+				() => readContainer(unsupportedReader),
+				/unsupported container version/,
+			);
+		} finally {
+			await unsupportedReader.close();
+		}
+
+		const invalidJsonPath = path.join(directory, "invalid-json.moq");
+		const invalidJson = Buffer.from("{");
+		await writeFile(
+			invalidJsonPath,
+			Buffer.concat([
+				Buffer.from("MOQFILE"),
+				Buffer.from(encodeU32(2)),
+				Buffer.from(encodeU64(invalidJson.byteLength)),
+				invalidJson,
+			]),
+		);
+
+		const invalidJsonReader = await NodeFileReader.open(invalidJsonPath);
+		try {
+			await assert.rejects(
+				() => readContainer(invalidJsonReader),
+				/invalid container metadata JSON/,
+			);
+		} finally {
+			await invalidJsonReader.close();
+		}
+	});
+});
+
+test("loadEntries rejects malformed index lengths and flags", async () => {
+	await withTempDir(async (directory) => {
+		const indexPath = path.join(directory, "index.bin");
+
+		await writeFile(indexPath, Buffer.from([1, 2, 3]));
+		const shortReader = await NodeFileReader.open(indexPath);
+		try {
+			await assert.rejects(
+				() =>
+					loadEntries(
+						shortReader,
+						0,
+						{ name: "frames", offset: 0, length: 16 },
+						{ name: "index", offset: 0, length: 3 },
+					),
+				/index length is not a multiple of entry size/,
+			);
+		} finally {
+			await shortReader.close();
+		}
+
+		const frame = encodeFrame(1, Buffer.from("x"));
+		const index = encodeIndexEntry({
+			timestamp: 1,
+			offset: 0,
+			encodedLength: frame.byteLength,
+			groupEnd: true,
+		});
+		index[24] = 2;
+		await writeFile(indexPath, index);
+
+		const badFlagReader = await NodeFileReader.open(indexPath);
+		try {
+			await assert.rejects(
+				() =>
+					loadEntries(
+						badFlagReader,
+						0,
+						{ name: "frames", offset: 0, length: frame.byteLength },
+						{ name: "index", offset: 0, length: index.byteLength },
+					),
+				/invalid group-end flag/,
+			);
+		} finally {
+			await badFlagReader.close();
+		}
+	});
+});
+
+test("readFramePayload rejects an index that does not match the frame", async () => {
+	await withTempDir(async (directory) => {
+		const filePath = path.join(directory, "frame.bin");
+		const frame = encodeFrame(42, Buffer.from("payload"));
+		await writeFile(filePath, frame);
+
+		const reader = await NodeFileReader.open(filePath);
+		try {
+			await assert.rejects(
+				() =>
+					readFramePayload(
+						reader,
+						0,
+						{ name: "frames", offset: 0, length: frame.byteLength },
+						{
+							timestamp: 43,
+							offset: 0,
+							encodedLength: frame.byteLength,
+							groupEnd: true,
+						},
+					),
+				/frame does not match index/,
+			);
+		} finally {
+			await reader.close();
+		}
+	});
 });
