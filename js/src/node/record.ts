@@ -32,7 +32,7 @@ async function writeSingleFrame(
 		await sink.write(encodeFrame(timestamp, payload));
 		await sink.close();
 	} catch (error) {
-		await sink.abort?.(error);
+		await sink.abort?.();
 		throw error;
 	}
 }
@@ -125,7 +125,7 @@ async function finalizeContainer(
 		await sink.write(encodeContainerTrailer());
 		await sink.close();
 	} catch (error) {
-		await sink.abort?.(error);
+		await sink.abort?.();
 		throw error;
 	}
 }
