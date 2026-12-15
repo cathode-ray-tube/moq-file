@@ -1,5 +1,5 @@
 {
-  "name": "@moq-file/js",
+  "name": "@cathode-ray-tube/moq-file",
   "version": "0.2.0",
   "description": "Record and replay MoQ broadcasts using the MOQFILE container format",
   "type": "module",
