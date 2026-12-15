@@ -1,4 +1,4 @@
-# @moq-file/js
+# @cathode-ray-tube/moq-file
 
 JavaScript and TypeScript APIs for recording and replaying MoQ broadcasts using
 the MOQFILE container format.
