@@ -24,7 +24,7 @@ import { recordToFile, replayBlob } from "@moq-file/js/browser";
 ## Install
 
 ```sh
-npm install @moq-file/js
+npm install @cathode-ray-tube/moq-file
 ```
 
 ## Build and checks
