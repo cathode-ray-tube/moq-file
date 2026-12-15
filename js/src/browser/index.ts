@@ -31,9 +31,7 @@ export {
 	recordToBlob,
 	recordToFile,
 	type BrowserRecordOptions,
-	type BrowserRecordBlobOptions,
 	type BrowserRecordFileOptions,
-	type BrowserRecordOptionsWithFile,
 } from "./record.js";
 
 export { replayBlob, type BrowserReplayOptions } from "./replay.js";
