@@ -1,127 +1,160 @@
-# moq-file (JavaScript)
+# @moq-file/js
 
-A Node.js command-line implementation of [`moq-file`](https://github.com/cathode-ray-tube/moq-file) for recording and replaying MoQ broadcasts. It uses `@moq/net` to connect to a relay and stores recordings in the `.moq` container format used by the Rust implementation.
+JavaScript and TypeScript APIs for recording and replaying MoQ broadcasts using
+the MOQFILE container format.
 
-> **Status:** Experimental. Currently under development and has not yet been validated against every relay or stream. The JavaScript implementation is a Node.js CLI, not a browser implementation.
+The package exposes separate entry points for shared container utilities, Node,
+and browser environments:
+
+```ts
+import { readContainer } from "@moq-file/js/core";
+import { record, replay } from "@moq-file/js/node";
+import { recordToFile, replayBlob } from "@moq-file/js/browser";
+```
 
 ## Requirements
 
-- Node.js 20 or later
-- npm
-- Access to a MoQ relay
-- A MoQ broadcast with a `catalog.json` track
+- Node.js 26 or later for the Node entry point.
+- A browser with the APIs required by the selected browser feature.
+- The browser recording functions require Origin Private File System (OPFS)
+  support for temporary recording sections.
+- `recordToFile()` also requires a `FileSystemFileHandle`, typically obtained
+  from a user-initiated file picker.
 
 ## Install
 
-From the repository root, install the monorepo dependencies:
-
-```bash
-npm install
+```sh
+npm install @moq-file/js
 ```
 
-The JavaScript workspace declares `@moq/net` and the TypeScript development tools. npm installs the version tagged `latest` and records the resolved versions in the root `package-lock.json`.
+## Build and checks
 
-## Build and check
+From this directory:
 
-Run these commands from the repository root:
-
-```bash
-npm run check
+```sh
 npm run build
-```
-
-Or from the `js` directory:
-
-```bash
 npm run check
-npm run build
+npm test
 ```
 
-## Record a broadcast
+The build creates separate `core`, `node`, and `browser` outputs in `dist/`.
+`npm run check` type-checks all three targets. Tests run with Node’s test runner
+through `tsx`.
 
-From the repository root:
+## Browser recording
 
-```bash
-npm run record -- <relay-url> <broadcast-name>
+`recordToFile()` records section data into temporary OPFS files as it arrives,
+then assembles the final container by streaming those files to the chosen
+destination. This avoids retaining the full recording in JavaScript memory.
+
+The destination handle should be obtained in response to a user action:
+
+```ts
+import { recordToFile } from "@moq-file/js/browser";
+
+const fileHandle = await window.showSaveFilePicker({
+	suggestedName: "recording.moq",
+});
+
+const controller = new AbortController();
+
+await recordToFile({
+	relayUrl: "https://relay.example",
+	broadcastName: "example-broadcast",
+	fileHandle,
+	signal: controller.signal,
+});
 ```
 
-For example:
+Abort the supplied controller to stop recording and finalize the file:
 
-```bash
-npm run record -- https://cdn.moq.dev/anon my-broadcast
+```ts
+controller.abort();
 ```
 
-By default, the recording is saved under `recordings/`. The output filename is based on the broadcast name. Press **Ctrl-C** to stop recording and save the file.
+`include` and `exclude` can be used to filter tracks:
 
-To choose an output path:
-
-```bash
-npm run record -- https://cdn.moq.dev/anon my-broadcast --output recordings/session.moq
+```ts
+await recordToFile({
+	relayUrl: "https://relay.example",
+	broadcastName: "example-broadcast",
+	fileHandle,
+	signal: controller.signal,
+	include: ["video"],
+	exclude: ["video/low"],
+});
 ```
 
-To record only selected tracks, repeat `--include-track`:
+## In-memory browser recording
 
-```bash
-npm run record -- https://cdn.moq.dev/anon my-broadcast \
-  --include-track video \
-  --include-track audio
+`recordToBlob()` is available for short recordings or callers that need a `Blob`.
+Temporary section files are still used while recording, but the completed
+recording is returned as an in-memory `Blob`.
+
+```ts
+import { recordToBlob } from "@moq-file/js/browser";
+
+const blob = await recordToBlob({
+	relayUrl: "https://relay.example",
+	broadcastName: "example-broadcast",
+	signal: controller.signal,
+});
 ```
 
-To exclude tracks, repeat `--exclude-track`:
+## Browser replay
 
-```bash
-npm run record -- https://cdn.moq.dev/anon my-broadcast \
-  --exclude-track chat
+`replayBlob()` replays a `Blob` created in the browser or loaded by the caller:
+
+```ts
+import { replayBlob } from "@moq-file/js/browser";
+
+await replayBlob({
+	relayUrl: "https://relay.example",
+	blob,
+});
 ```
 
-Include and exclude filters match track names exactly. When include filters are present, only included tracks are recorded, except any tracks explicitly excluded.
+## Node API
 
-## Replay a recording
+The Node entry point provides file-based recording and replay:
 
-From the repository root:
+```ts
+import { record, replay } from "@moq-file/js/node";
 
-```bash
-npm run replay -- <relay-url> <recording-file>
+const controller = new AbortController();
+
+await record({
+	relayUrl: "https://relay.example",
+	broadcastName: "example-broadcast",
+	output: "./recording.moq",
+	signal: controller.signal,
+});
+
+await replay({
+	relayUrl: "https://relay.example",
+	file: "./recording.moq",
+});
 ```
 
-For example:
+Check the exported `RecordOptions` and `ReplayOptions` types for the complete
+option sets.
 
-```bash
-npm run replay -- https://cdn.moq.dev/anon recordings/session.moq
+## Core container utilities
+
+The core entry point exports the MOQFILE container encoders, decoders, and
+reader helpers:
+
+```ts
+import {
+	readContainer,
+	loadEntries,
+	readFramePayload,
+} from "@moq-file/js/core";
 ```
 
-By default, the replay broadcast name is derived from the recording filename. Set it explicitly with `--broadcast-name`:
+The container uses version 2 metadata. Section offsets are relative to the
+start of the concatenated section data.
 
-```bash
-npm run replay -- https://cdn.moq.dev/anon recordings/session.moq \
-  --broadcast-name my-replay
-```
+## License
 
-Replay can also filter tracks:
-
-```bash
-npm run replay -- https://cdn.moq.dev/anon recordings/session.moq \
-  --include-track video \
-  --exclude-track audio
-```
-
-## Run the CLI directly
-
-From the `js` directory, you can bypass the root workspace scripts:
-
-```bash
-npm run moq-file -- record https://cdn.moq.dev/anon my-broadcast
-npm run moq-file -- replay https://cdn.moq.dev/anon recordings/my-broadcast.moq
-```
-
-## Recording format and catalog
-
-The JavaScript implementation writes version 2 `.moq` containers. The container stores the catalog frame and indexed frame data for each recorded track. It expects a `catalog.json` track whose first frame contains JSON; it uses the catalog’s audio, video, and JSON track entries to discover data tracks.
-
-## Current limitations
-
-- This is an experimental Node.js implementation; behavior may differ from the Rust version.
-- The catalog is treated as a JSON payload and preserved for replay. Other catalog formats or track names are not handled.
-- Track filters use exact names; glob patterns are not supported.
-- JavaScript timestamps are represented as safe integers, so recordings with timestamps outside JavaScript’s safe integer range are unsupported.
-- Relay-specific behavior and package API changes may require updates as `@moq/net` evolves.
+See `LICENSE`.
