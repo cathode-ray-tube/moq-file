@@ -7,7 +7,7 @@
 [![crates.io version](https://img.shields.io/crates/v/moq-file.svg)](https://crates.io/crates/moq-file)
 [![Downloads](https://img.shields.io/crates/d/moq-file.svg)](https://crates.io/crates/moq-file)
 [![npm](https://img.shields.io/npm/v/@cathode-ray-tube/moq-file)](https://www.npmjs.com/package/@cathode-ray-tube/moq-file)
-[![Downloads](https://img.shields.io/npm/d/moq-file.svg)](https://www.npmjs.com/package/@cathode-ray-tube/moq-file)
+[![Downloads](https://img.shields.io/npm/d/@cathode-ray-tube/moq-file.svg)](https://www.npmjs.com/package/@cathode-ray-tube/moq-file)
 
 # moq-file
 
