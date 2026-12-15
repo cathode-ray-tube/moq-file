@@ -1,4 +1,5 @@
 import * as Moq from "@moq/net";
+import type { ByteSink } from "../core/io.js";
 import {
 	encodeContainerHeader,
 	encodeContainerTrailer,
@@ -8,10 +9,15 @@ import {
 	type SectionDescriptor,
 } from "../core/container.js";
 import { catalogTrackNames, selected } from "../core/tracks.js";
-import { BlobSink } from "./io.js";
+import {
+	BlobSink,
+	FileSink,
+	OpfsTempDirectory,
+	type OpfsTempFile,
+} from "./io.js";
 import { readTrack, timestampMicros } from "./moq.js";
 
-export type BrowserRecordOptions = {
+type BrowserRecordOptions = {
 	relayUrl: string;
 	broadcastName: string;
 	include?: string[];
@@ -19,24 +25,25 @@ export type BrowserRecordOptions = {
 	signal: AbortSignal;
 };
 
-type Section = {
-	name: string;
-	chunks: Uint8Array[];
-	length: number;
+export type BrowserRecordBlobOptions = BrowserRecordOptions;
+
+export type BrowserRecordFileOptions = BrowserRecordOptions & {
+	fileHandle: FileSystemFileHandle;
 };
 
-function makeSection(name: string): Section {
-	return { name, chunks: [], length: 0 };
-}
+export type BrowserRecordOptionsWithFile = BrowserRecordFileOptions;
 
-function append(section: Section, bytes: Uint8Array): void {
-	section.chunks.push(bytes);
-	section.length += bytes.byteLength;
-}
+type RecordingTrack = {
+	name: string;
+	index: OpfsTempFile;
+	frames: OpfsTempFile;
+};
 
-function sectionBytes(section: Section): Uint8Array[] {
-	return section.chunks;
-}
+type RecordingSections = {
+	catalog: OpfsTempFile;
+	tracks: RecordingTrack[];
+	tempDirectory: OpfsTempDirectory;
+};
 
 function waitForAbort(signal: AbortSignal): Promise<void> {
 	if (signal.aborted) return Promise.resolve();
@@ -46,14 +53,95 @@ function waitForAbort(signal: AbortSignal): Promise<void> {
 	});
 }
 
-export async function recordToBlob(
+async function writeSingleFrame(
+	file: OpfsTempFile,
+	timestamp: number,
+	payload: Uint8Array,
+): Promise<void> {
+	await file.write(encodeFrame(timestamp, payload));
+	await file.close();
+}
+
+async function finalizeContainer(
+	sections: RecordingSections,
+	sink: ByteSink,
+): Promise<void> {
+	const orderedSections: Array<{
+		name: string;
+		file: OpfsTempFile;
+	}> = [{ name: "catalog", file: sections.catalog }];
+
+	for (const track of sections.tracks) {
+		orderedSections.push(
+			{ name: `${track.name}:index`, file: track.index },
+			{ name: `${track.name}:frames`, file: track.frames },
+		);
+	}
+
+	const descriptors = new Map<string, SectionDescriptor>();
+	let sectionOffset = 0;
+
+	for (const section of orderedSections) {
+		descriptors.set(section.name, {
+			name: section.name,
+			offset: sectionOffset,
+			length: section.file.length,
+		});
+		sectionOffset += section.file.length;
+	}
+
+	const catalog = descriptors.get("catalog");
+	if (!catalog) throw new Error("missing catalog section");
+
+	const tracks = sections.tracks.map((track) => {
+		const index = descriptors.get(`${track.name}:index`);
+		const frames = descriptors.get(`${track.name}:frames`);
+
+		if (!index || !frames) {
+			throw new Error(`missing section for track ${track.name}`);
+		}
+
+		return { name: track.name, index, frames };
+	});
+
+	const metadata: Metadata = {
+		container_version: 2,
+		catalog_format: "hang-catalog-frames",
+		catalog,
+		tracks,
+	};
+
+	try {
+		await sink.write(encodeContainerHeader(metadata));
+
+		for (const section of orderedSections) {
+			await section.file.copyTo(sink);
+		}
+
+		await sink.write(encodeContainerTrailer());
+		await sink.close();
+	} catch (error) {
+		try {
+			await sink.abort?.(error);
+		} catch {
+			// Preserve the original recording or output error.
+		}
+		throw error;
+	}
+}
+
+async function captureToTempFiles(
 	options: BrowserRecordOptions,
-): Promise<Blob> {
+): Promise<RecordingSections> {
 	const include = options.include ?? [];
 	const exclude = options.exclude ?? [];
 	const origin = new Moq.Origin.Producer();
-	let connection: Awaited<ReturnType<typeof Moq.Connection.connect>> | undefined;
+
+	let connection:
+		| Awaited<ReturnType<typeof Moq.Connection.connect>>
+		| undefined;
 	let request: any;
+	let tempDirectory: OpfsTempDirectory | undefined;
 
 	try {
 		connection = await Moq.Connection.connect({
@@ -61,7 +149,9 @@ export async function recordToBlob(
 			consume: origin,
 		});
 
-		const broadcastRequest = origin.request(Moq.Path.from(options.broadcastName));
+		const broadcastRequest = origin.request(
+			Moq.Path.from(options.broadcastName),
+		);
 		request = broadcastRequest;
 
 		const broadcast = await broadcastRequest.broadcast();
@@ -86,115 +176,94 @@ export async function recordToBlob(
 			throw new Error("catalog track contains invalid JSON");
 		}
 
-		const names = catalogTrackNames(catalog).filter((name) =>
+		const trackNames = catalogTrackNames(catalog).filter((name) =>
 			selected(name, include, exclude),
 		);
 
-		const catalogSection = makeSection("catalog");
-		append(
-			catalogSection,
-			encodeFrame(timestampMicros(firstCatalogFrame.timestamp), catalogPayload),
+		tempDirectory = await OpfsTempDirectory.create();
+
+		const catalogFile = await tempDirectory.createFile("catalog.frames");
+		await writeSingleFrame(
+			catalogFile,
+			timestampMicros(firstCatalogFrame.timestamp),
+			catalogPayload,
 		);
 
-		const trackSections = names.map((name) => ({
-			name,
-			index: makeSection(`${name}:index`),
-			frames: makeSection(`${name}:frames`),
-		}));
-
+		const tracks: RecordingTrack[] = [];
 		const taskErrors: unknown[] = [];
-		const tasks = trackSections.map(async ({ name, index, frames }) => {
-			const track = broadcast.track(name);
-			let offset = 0;
+		const tasks: Promise<void>[] = [];
 
-			try {
-				for await (const group of readTrack(track, options.signal)) {
-					for (let i = 0; i < group.frames.length; i++) {
-						if (options.signal.aborted) return;
+		for (let trackIndex = 0; trackIndex < trackNames.length; trackIndex++) {
+			const name = trackNames[trackIndex];
+			if (name === undefined) continue;
 
-						const frame = group.frames[i];
-						const encoded = encodeFrame(frame.timestamp, frame.payload);
+			const framesFile = await tempDirectory.createFile(
+				`track-${trackIndex}.frames`,
+			);
+			const indexFile = await tempDirectory.createFile(
+				`track-${trackIndex}.index`,
+			);
+			tracks.push({ name, index: indexFile, frames: framesFile });
 
-						append(
-							index,
-							encodeIndexEntry({
+			const task = (async () => {
+				const track = broadcast.track(name);
+				let offset = 0;
+
+				try {
+					for await (const group of readTrack(track, options.signal)) {
+						for (let i = 0; i < group.frames.length; i++) {
+							if (options.signal.aborted) return;
+
+							const frame = group.frames[i];
+							if (!frame) continue;
+
+							const encoded = encodeFrame(frame.timestamp, frame.payload);
+							const indexEntry = encodeIndexEntry({
 								timestamp: frame.timestamp,
 								offset,
 								encodedLength: encoded.byteLength,
 								groupEnd: i === group.frames.length - 1,
-							}),
-						);
-						append(frames, encoded);
-						offset += encoded.byteLength;
+							});
+
+							await indexFile.write(indexEntry);
+							await framesFile.write(encoded);
+							offset += encoded.byteLength;
+						}
 					}
+				} catch (error) {
+					taskErrors.push(
+						new Error(`recording track ${name} failed`, { cause: error }),
+					);
+				} finally {
+					await framesFile.close();
+					await indexFile.close();
 				}
-			} catch (error) {
-				taskErrors.push(
-					new Error(`recording track ${name} failed`, { cause: error }),
-				);
-			}
-		});
+			})();
+
+			tasks.push(task);
+		}
 
 		await waitForAbort(options.signal);
 		broadcastRequest.close();
 		await Promise.all(tasks);
 
 		if (taskErrors.length > 0) {
-			throw new AggregateError(taskErrors, "one or more recording tracks failed");
+			throw new AggregateError(
+				taskErrors,
+				"one or more recording tracks failed",
+			);
 		}
 
-		const sections = [
-			catalogSection,
-			...trackSections.flatMap(({ index, frames }) => [index, frames]),
-		];
-
-		let offset = 0;
-		const descriptors = new Map<string, SectionDescriptor>();
-
-		for (const section of sections) {
-			descriptors.set(section.name, {
-				name: section.name,
-				offset,
-				length: section.length,
-			});
-			offset += section.length;
-		}
-
-		const catalogDescriptor = descriptors.get("catalog");
-		if (!catalogDescriptor) throw new Error("missing catalog section");
-
-		const tracks = trackSections.map(({ name }) => {
-			const index = descriptors.get(`${name}:index`);
-			const frames = descriptors.get(`${name}:frames`);
-			if (!index || !frames) {
-				throw new Error(`missing section for track ${name}`);
+		return { catalog: catalogFile, tracks, tempDirectory };
+	} catch (error) {
+		if (tempDirectory) {
+			try {
+				await tempDirectory.remove();
+			} catch {
+				// Preserve the original recording error.
 			}
-			return { name, index, frames };
-		});
-
-		const metadata: Metadata = {
-			container_version: 2,
-			catalog_format: "hang-catalog-frames",
-			catalog: catalogDescriptor,
-			tracks,
-		};
-
-		const sink = new BlobSink();
-
-		try {
-			await sink.write(encodeContainerHeader(metadata));
-			for (const section of sections) {
-				for (const chunk of sectionBytes(section)) {
-					await sink.write(chunk);
-				}
-			}
-			await sink.write(encodeContainerTrailer());
-			await sink.close();
-			return sink.toBlob();
-		} catch (error) {
-			await sink.abort?.(error);
-			throw error;
 		}
+		throw error;
 	} finally {
 		try {
 			request?.close();
@@ -207,5 +276,32 @@ export async function recordToBlob(
 		} finally {
 			origin.close();
 		}
+	}
+}
+
+export async function recordToFile(
+	options: BrowserRecordFileOptions,
+): Promise<void> {
+	const sections = await captureToTempFiles(options);
+
+	try {
+		const sink = await FileSink.create(options.fileHandle);
+		await finalizeContainer(sections, sink);
+	} finally {
+		await sections.tempDirectory.remove();
+	}
+}
+
+export async function recordToBlob(
+	options: BrowserRecordOptions,
+): Promise<Blob> {
+	const sections = await captureToTempFiles(options);
+
+	try {
+		const sink = new BlobSink();
+		await finalizeContainer(sections, sink);
+		return sink.toBlob();
+	} finally {
+		await sections.tempDirectory.remove();
 	}
 }
