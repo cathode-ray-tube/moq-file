@@ -50,7 +50,7 @@ destination. This avoids retaining the full recording in JavaScript memory.
 The destination handle should be obtained in response to a user action:
 
 ```ts
-import { recordToFile } from "@moq-file/js/browser";
+import { recordToFile } from "@cathode-ray-tube/moq-file/browser";
 
 const fileHandle = await window.showSaveFilePicker({
 	suggestedName: "recording.moq",
@@ -92,7 +92,7 @@ Temporary section files are still used while recording, but the completed
 recording is returned as an in-memory `Blob`.
 
 ```ts
-import { recordToBlob } from "@moq-file/js/browser";
+import { recordToBlob } from "@cathode-ray-tube/moq-file/browser";
 
 const blob = await recordToBlob({
 	relayUrl: "https://relay.example",
@@ -106,7 +106,7 @@ const blob = await recordToBlob({
 `replayBlob()` replays a `Blob` created in the browser or loaded by the caller:
 
 ```ts
-import { replayBlob } from "@moq-file/js/browser";
+import { replayBlob } from "@cathode-ray-tube/moq-file/browser";
 
 await replayBlob({
 	relayUrl: "https://relay.example",
@@ -119,7 +119,7 @@ await replayBlob({
 The Node entry point provides file-based recording and replay:
 
 ```ts
-import { record, replay } from "@moq-file/js/node";
+import { record, replay } from "@cathode-ray-tube/moq-file/node";
 
 const controller = new AbortController();
 
@@ -149,7 +149,7 @@ import {
 	readContainer,
 	loadEntries,
 	readFramePayload,
-} from "@moq-file/js/core";
+} from "@cathode-ray-tube/moq-file/core";
 ```
 
 The container uses version 2 metadata. Section offsets are relative to the
@@ -157,4 +157,4 @@ start of the concatenated section data.
 
 ## License
 
-See `LICENSE`.
+This project is dual-licensed: MIT OR Apache-2.0, choose either. See `LICENSE-MIT` and `LICENSE-APACHE-2.0` in the repository root.
