@@ -64,7 +64,7 @@ export class FileSink implements ByteSink {
 
 	async write(bytes: Uint8Array): Promise<void> {
 		if (this.closed) throw new Error("sink is closed");
-		await this.writable.write(bytes);
+		await this.writable.write(Uint8Array.from(bytes));
 	}
 
 	async close(): Promise<void> {
@@ -97,7 +97,7 @@ export class OpfsTempFile {
 
 	async write(bytes: Uint8Array): Promise<void> {
 		if (!this.writable) throw new Error("temporary file is closed");
-		await this.writable.write(bytes);
+		await this.writable.write(Uint8Array.from(bytes));
 		this.currentLength += bytes.byteLength;
 	}
 
