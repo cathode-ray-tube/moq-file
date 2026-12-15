@@ -17,7 +17,7 @@ import {
 } from "./io.js";
 import { readTrack, timestampMicros } from "./moq.js";
 
-type BrowserRecordOptions = {
+export type BrowserRecordOptions = {
 	relayUrl: string;
 	broadcastName: string;
 	include?: string[];
@@ -25,13 +25,9 @@ type BrowserRecordOptions = {
 	signal: AbortSignal;
 };
 
-export type BrowserRecordBlobOptions = BrowserRecordOptions;
-
 export type BrowserRecordFileOptions = BrowserRecordOptions & {
 	fileHandle: FileSystemFileHandle;
 };
-
-export type BrowserRecordOptionsWithFile = BrowserRecordFileOptions;
 
 type RecordingTrack = {
 	name: string;
