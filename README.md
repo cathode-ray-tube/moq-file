@@ -1,5 +1,12 @@
 ![moq-file-diagram](https://github.com/cathode-ray-tube/moq-file/blob/main/assets/moq-file-diagram.jpeg)
 
+[![JavaScript Tests](https://github.com/cathode-ray-tube/moq-file/actions/workflows/test-js.yml/badge.svg)](https://github.com/cathode-ray-tube/moq-file/actions/workflows/test-js.yml)
+[![Rust Tests](https://github.com/cathode-ray-tube/moq-file/actions/workflows/test-rust.yml/badge.svg)](https://github.com/cathode-ray-tube/moq-file/actions/workflows/test-rust.yml)
+[![CodeQL](https://github.com/cathode-ray-tube/moq-file/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/cathode-ray-tube/moq-file/actions/workflows/github-code-scanning/codeql)
+![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue)
+[![crates.io version](https://img.shields.io/crates/v/moq-file.svg)](https://crates.io/crates/moq-file)
+[![Downloads](https://img.shields.io/crates/d/moq-file.svg)](https://crates.io/crates/moq-file)
+
 # moq-file
 
 **moq-file** is a file format for recording a Media over QUIC (MoQ) broadcast and replaying it later. A recording preserves the catalog and complete MoQ frames, enabling real-time replay, timestamp-based seeking, and offline processing.
