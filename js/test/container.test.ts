@@ -137,13 +137,15 @@ test("container round-trips catalog and indexed track frames", async () => {
 			);
 			assert.equal(catalogEntries.length, 1);
 			assert.deepEqual(
-				await readFramePayload(
-					reader,
-					container.dataOffset,
-					container.metadata.catalog,
-					catalogEntries[0]!,
-				),
-				catalogPayload,
+				[
+					...(await readFramePayload(
+						reader,
+						container.dataOffset,
+						container.metadata.catalog,
+						catalogEntries[0]!,
+					)),
+				],
+				[...catalogPayload],
 			);
 
 			const track = container.metadata.tracks[0]!;
@@ -162,13 +164,15 @@ test("container round-trips catalog and indexed track frames", async () => {
 				},
 			]);
 			assert.deepEqual(
-				await readFramePayload(
-					reader,
-					container.dataOffset,
-					track.frames,
-					entries[0]!,
-				),
-				trackPayload,
+				[
+					...(await readFramePayload(
+						reader,
+						container.dataOffset,
+						track.frames,
+						entries[0]!,
+					)),
+				],
+				[...trackPayload],
 			);
 		} finally {
 			await reader.close();
@@ -179,7 +183,9 @@ test("container round-trips catalog and indexed track frames", async () => {
 test("readContainer rejects invalid magic", async () => {
 	await withTempDir(async (directory) => {
 		const filePath = path.join(directory, "invalid.moq");
-		await writeFile(filePath, "not-a-moq-file");
+		const invalidHeader = Buffer.alloc(19);
+		Buffer.from("not-a-moq-file").copy(invalidHeader);
+		await writeFile(filePath, invalidHeader);
 
 		const reader = await NodeFileReader.open(filePath);
 		try {
