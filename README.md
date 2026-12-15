@@ -5,9 +5,9 @@
 [![CodeQL](https://github.com/cathode-ray-tube/moq-file/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/cathode-ray-tube/moq-file/actions/workflows/github-code-scanning/codeql)
 ![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue)
 [![crates.io version](https://img.shields.io/crates/v/moq-file.svg)](https://crates.io/crates/moq-file)
-[![Downloads](https://img.shields.io/crates/d/moq-file.svg)](https://crates.io/crates/moq-file)
+[![moq-file crates.io downloads](https://img.shields.io/crates/d/moq-file.svg)](https://crates.io/crates/moq-file)
 [![npm](https://img.shields.io/npm/v/@cathode-ray-tube/moq-file)](https://www.npmjs.com/package/@cathode-ray-tube/moq-file)
-[![Downloads](https://img.shields.io/npm/d/@cathode-ray-tube/moq-file.svg)](https://www.npmjs.com/package/@cathode-ray-tube/moq-file)
+[![moq-file npm downloads](https://img.shields.io/npm/dm/@cathode-ray-tube/moq-file)](https://www.npmjs.com/package/@cathode-ray-tube/moq-file)
 
 # moq-file
 
