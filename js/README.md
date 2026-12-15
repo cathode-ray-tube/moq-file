@@ -7,9 +7,9 @@ The package exposes separate entry points for shared container utilities, Node,
 and browser environments:
 
 ```ts
-import { readContainer } from "@moq-file/js/core";
-import { record, replay } from "@moq-file/js/node";
-import { recordToFile, replayBlob } from "@moq-file/js/browser";
+import { readContainer } from "@cathode-ray-tube/moq-file/core";
+import { record, replay } from "@cathode-ray-tube/moq-file/node";
+import { recordToFile, replayBlob } from "@cathode-ray-tube/moq-file/browser";
 ```
 
 ## Requirements
