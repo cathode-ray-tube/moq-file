@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -27,10 +27,13 @@ test("integer encoders use big-endian bytes and validate ranges", () => {
 	assert.equal(decodeU32(encodeU32(0x12345678)), 0x12345678);
 
 	assert.deepEqual(
-		[...encodeU64(0x0102030405060708)],
-		[1, 2, 3, 4, 5, 6, 7, 8],
+		[...encodeU64(0x01020304050607)],
+		[0, 1, 2, 3, 4, 5, 6, 7],
 	);
-	assert.equal(decodeU64(encodeU64(Number.MAX_SAFE_INTEGER)), Number.MAX_SAFE_INTEGER);
+	assert.equal(
+		decodeU64(encodeU64(Number.MAX_SAFE_INTEGER)),
+		Number.MAX_SAFE_INTEGER,
+	);
 
 	assert.throws(() => encodeU32(-1), RangeError);
 	assert.throws(() => encodeU32(0x1_0000_0000), RangeError);
@@ -52,7 +55,9 @@ test("readContainer reads v2 metadata and rejects invalid metadata", async () =>
 	assert.deepEqual(container.metadata, metadata);
 	assert.equal(container.dataOffset, header.byteLength);
 
-	const invalidMetadata = new TextEncoder().encode('{"container_version":1,"catalog":{},"tracks":[]}');
+	const invalidMetadata = new TextEncoder().encode(
+		'{"container_version":1,"catalog":{},"tracks":[]}',
+	);
 	const invalidHeader = new Uint8Array([
 		...new TextEncoder().encode("MOQFILE"),
 		...encodeU32(2),
@@ -92,7 +97,11 @@ test("loadEntries and readFramePayload handle catalog and indexed frames", async
 		groupEnd: true,
 	});
 	const indexedReader = new Uint8ArrayReader(new Uint8Array([...indexBytes, ...frame]));
-	const frameSection = { name: "frames", offset: indexBytes.length, length: frame.length };
+	const frameSection = {
+		name: "frames",
+		offset: indexBytes.length,
+		length: frame.length,
+	};
 	const indexSection = { name: "index", offset: 0, length: indexBytes.length };
 
 	const [entry] = await loadEntries(indexedReader, 0, frameSection, indexSection);
@@ -107,7 +116,12 @@ test("loadEntries and readFramePayload handle catalog and indexed frames", async
 test("loadEntries and readFramePayload reject malformed frame data", async () => {
 	const truncatedCatalog = new Uint8ArrayReader(new Uint8Array(15));
 	await assert.rejects(
-		() => loadEntries(truncatedCatalog, 0, { name: "catalog", offset: 0, length: 15 }),
+		() =>
+			loadEntries(truncatedCatalog, 0, {
+				name: "catalog",
+				offset: 0,
+				length: 15,
+			}),
 		/truncated catalog frame header/,
 	);
 
@@ -165,7 +179,10 @@ test("BlobReader enforces bounds and BlobSink copies writes", async () => {
 		[...new Uint8Array(await sink.toBlob().arrayBuffer())],
 		[1, 2, 3],
 	);
-	await assert.rejects(() => sink.write(new Uint8Array([4])), /sink is closed/);
+	await assert.rejects(
+		() => sink.write(new Uint8Array([4])),
+		/sink is closed/,
+	);
 });
 
 test("Node file reader and sink round-trip bytes and enforce lifecycle", async () => {
@@ -176,7 +193,10 @@ test("Node file reader and sink round-trip bytes and enforce lifecycle", async (
 		const sink = await NodeFileSink.create(filePath);
 		await sink.write(new Uint8Array([1, 2, 3]));
 		await sink.close();
-		await assert.rejects(() => sink.write(new Uint8Array([4])), /sink is closed/);
+		await assert.rejects(
+			() => sink.write(new Uint8Array([4])),
+			/sink is closed/,
+		);
 
 		const reader = await NodeFileReader.open(filePath);
 		assert.equal(await reader.size(), 3);
