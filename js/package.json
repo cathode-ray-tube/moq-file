@@ -1,15 +1,37 @@
 {
   "name": "@moq-file/js",
-  "version": "0.1.0",
-  "private": true,
+  "version": "0.2.0",
+  "description": "Record and replay MoQ broadcasts using the MOQFILE container format",
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=26"
   },
+  "exports": {
+    "./core": {
+      "types": "./dist/core/index.d.ts",
+      "import": "./dist/core/index.js"
+    },
+    "./node": {
+      "types": "./dist/node/index.d.ts",
+      "import": "./dist/node/index.js"
+    },
+    "./browser": {
+      "types": "./dist/browser/index.d.ts",
+      "import": "./dist/browser/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
-    "moq-file": "tsx src/index.ts",
-    "build": "tsc -p tsconfig.json",
-    "check": "tsc --noEmit -p tsconfig.json",
+    "clean": "node -e \"import('node:fs/promises').then(({ rm }) => rm('dist', { recursive: true, force: true }))\"",
+    "build:core": "tsc -p tsconfig.core.json",
+    "build:node": "tsc -p tsconfig.node.json",
+    "build:browser": "tsc -p tsconfig.browser.json",
+    "build": "npm run clean && npm run build:core && npm run build:node && npm run build:browser",
+    "check": "tsc -p tsconfig.core.json --noEmit && tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.browser.json --noEmit",
     "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
@@ -19,5 +41,8 @@
     "@types/node": "latest",
     "tsx": "latest",
     "typescript": "latest"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }
