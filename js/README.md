@@ -1,7 +1,7 @@
 # @cathode-ray-tube/moq-file
 
 JavaScript and TypeScript APIs for recording and replaying MoQ broadcasts using
-the MOQFILE container format.
+the `MOQFILE` container format.
 
 The package exposes separate entry points for shared container utilities, Node,
 and browser environments:
