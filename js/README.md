@@ -3,13 +3,18 @@
 JavaScript and TypeScript APIs for recording and replaying MoQ broadcasts using
 the `MOQFILE` container format.
 
-The package exposes separate entry points for shared container utilities, Node,
-and browser environments:
+## Entry points
+
+The package root (`@cathode-ray-tube/moq-file`) is the browser API. It is equivalent to
+`@cathode-ray-tube/moq-file/browser`.
 
 ```ts
-import { readContainer } from "@cathode-ray-tube/moq-file/core";
+import { recordToFile, replayBlob } from "@cathode-ray-tube/moq-file";
+```
+For `Node.js`, use the Node-specific entry point:
+
+```ts
 import { record, replay } from "@cathode-ray-tube/moq-file/node";
-import { recordToFile, replayBlob } from "@cathode-ray-tube/moq-file/browser";
 ```
 
 ## Requirements
