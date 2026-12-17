@@ -15,7 +15,7 @@
 
 > **Status:** Early-stage proposal. The format and implementation may change. Rust and JavaScript now available.
 
-**There is a known [issue](https://github.com/cathode-ray-tube/moq-file/issues/5) with audio stuttering within the Rust version. This appears to be during recording, where not all audio frames are received or recorded. Until a fix is found, the JavaScript version is recommended instead of Rust, although audio and video appear slightly out of sync in it**
+**There is a known [issue](https://github.com/cathode-ray-tube/moq-file/issues/5) with audio stuttering within the `Rust` version. This appears to be during recording, where not all audio frames are received or recorded. Until a fix is found, the `JavaScript` version is recommended instead of `Rust`, although audio and video appear slightly out of sync in it**
 
 ## Goals
 
