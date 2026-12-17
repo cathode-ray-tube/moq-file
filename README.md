@@ -134,6 +134,6 @@ The file is divided into sections, each hashed with `SHA-256`. These hashes form
 
 ## License
 
-This project is dual-licensed: MIT OR Apache-2.0, choose either. See LICENSE-MIT and LICENSE-APACHE-2.0 in the repository root.
+This project is dual-licensed: MIT OR Apache-2.0, choose either. See `LICENSE-MIT` and `LICENSE-APACHE-2.0` in the repository root.
 
 ![moq-file-logo](https://github.com/cathode-ray-tube/moq-file/blob/main/assets/moq-file.jpeg)
