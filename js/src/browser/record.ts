@@ -208,8 +208,6 @@ async function captureToTempFiles(
 				try {
 					for await (const group of readTrack(track, options.signal)) {
 						for (let i = 0; i < group.frames.length; i++) {
-							if (options.signal.aborted) return;
-
 							const frame = group.frames[i];
 							if (!frame) continue;
 
@@ -240,8 +238,10 @@ async function captureToTempFiles(
 		}
 
 		await waitForAbort(options.signal);
-		broadcastRequest.close();
+
+		// Let each reader finish its current group before closing the request.
 		await Promise.all(tasks);
+		broadcastRequest.close();
 
 		if (taskErrors.length > 0) {
 			throw new AggregateError(
