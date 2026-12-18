@@ -494,7 +494,7 @@ async fn record_track(
                 result = group.read_frame() => match result {
                     Ok(Some(frame)) => frame,
                     Ok(None) => break,
-                    Err(moq_net::Error::Old) => continue 'recording,
+                    Err(moq_net::Error::Old) => break,
                     Err(err) => return Err(err.into()),
                 },
             };
@@ -510,7 +510,7 @@ async fn record_track(
         }
 
         if buffered.is_empty() {
-            return Err(anyhow!("received an empty group"));
+            continue;
         }
 
         let last = buffered.len() - 1;
