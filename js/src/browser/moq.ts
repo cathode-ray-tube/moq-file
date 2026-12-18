@@ -25,10 +25,44 @@ export async function* readTrack(
 	const subscriber = track.subscribe();
 
 	for (;;) {
+		if (signal.aborted) return;
+
+		// If abort occurs while waiting for the next group, stop waiting.
+		// If a group arrives first, read it completely before checking abort again.
 		let group: any;
 
 		try {
-			group = await subscriber.recvGroup();
+			const result = await new Promise<
+				{ type: "group"; group: any } | { type: "abort" }
+			>((resolve, reject) => {
+				const onAbort = () => {
+					cleanup();
+					resolve({ type: "abort" });
+				};
+
+				const cleanup = () => {
+					signal.removeEventListener("abort", onAbort);
+				};
+
+				signal.addEventListener("abort", onAbort, { once: true });
+
+				subscriber.recvGroup().then(
+					(receivedGroup: any) => {
+						cleanup();
+						resolve({ type: "group", group: receivedGroup });
+					},
+					(error: unknown) => {
+						cleanup();
+						reject(error);
+					},
+				);
+
+				// Handle an abort that happened just before the listener was added.
+				if (signal.aborted) onAbort();
+			});
+
+			if (result.type === "abort") return;
+			group = result.group;
 		} catch (error) {
 			if (signal.aborted) return;
 			throw error;
@@ -44,7 +78,6 @@ export async function* readTrack(
 			try {
 				frame = await group.readFrame();
 			} catch (error) {
-				if (signal.aborted) return;
 				if (error instanceof Moq.Errors.Stream) break;
 				throw error;
 			}
