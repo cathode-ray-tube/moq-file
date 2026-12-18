@@ -1,4 +1,4 @@
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Context};
 use moq_net::{track::Info, Timestamp, Timescale};
 use std::{
     fs::File,
@@ -12,15 +12,18 @@ use crate::{
     container::{load_entries, read_container, read_frame_payload, read_u64},
     format::{ReplaySource, CATALOG_TRACK},
     util::{format_duration, selected},
+    ReplayOptions,
 };
 
-pub(crate) async fn replay_command(
-    relay_url: String,
-    file: PathBuf,
-    broadcast_name: Option<String>,
-    include_tracks: Vec<String>,
-    exclude_tracks: Vec<String>,
-) -> Result<()> {
+pub(crate) async fn replay_impl(options: ReplayOptions) -> anyhow::Result<()> {
+    let ReplayOptions {
+        relay_url,
+        file,
+        broadcast_name,
+        include_tracks,
+        exclude_tracks,
+    } = options;
+
     let route_name = broadcast_name.unwrap_or_else(|| {
         file.file_stem()
             .and_then(|stem| stem.to_str())
