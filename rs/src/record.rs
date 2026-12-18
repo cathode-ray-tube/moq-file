@@ -1,5 +1,5 @@
 use anyhow::{anyhow, Context, Result};
-use moq_net::{track::Subscription, Timestamp};
+use moq_net::track::Subscription;
 use std::{
     fs::{self, File},
     io::{self, BufWriter, Write},
@@ -15,7 +15,7 @@ use tokio::{sync::watch, task::JoinSet};
 use crate::{
     container::{finalize, write_single_frame_section},
     util::{safe_component, selected},
-};
+    RecordOptions,
 
 #[derive(Default)]
 struct RecordProgress {
@@ -24,13 +24,15 @@ struct RecordProgress {
     bytes: AtomicU64,
 }
 
-pub(crate) async fn record_command(
-    relay_url: String,
-    broadcast_name: String,
-    output: Option<PathBuf>,
-    include_tracks: Vec<String>,
-    exclude_tracks: Vec<String>,
-) -> Result<()> {
+pub(crate) async fn record_impl(options: RecordOptions) -> Result<()> {
+    let RecordOptions {
+        relay_url,
+        broadcast_name,
+        output,
+        include_tracks,
+        exclude_tracks,
+    } = options;
+
     let output = output.unwrap_or_else(|| {
         PathBuf::from("recordings")
             .join(format!("{}.moq", safe_component(&broadcast_name)))
