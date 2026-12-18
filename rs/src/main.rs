@@ -480,23 +480,31 @@ async fn record_track(
     let mut offset = 0_u64;
 
     'recording: loop {
+        // Honor Ctrl-C while waiting for a new group. Once a group arrives,
+        // finish reading and writing that group before checking the stop flag.
         let group = tokio::select! {
             _ = stop.changed() => break,
-            result = subscriber.recv_group() => result?,
+            result = subscriber.recv_group() => match result {
+                Ok(group) => group,
+                Err(moq_net::Error::Old) => continue,
+                Err(err) => return Err(err.into()),
+            },
         };
-        let Some(mut group) = group else { break };
+
+        let Some(mut group) = group else {
+            break;
+        };
 
         let mut buffered: Vec<(u64, Vec<u8>)> = Vec::new();
 
         loop {
-            let frame = tokio::select! {
-                _ = stop.changed() => break 'recording,
-                result = group.read_frame() => match result {
-                    Ok(Some(frame)) => frame,
-                    Ok(None) => break,
-                    Err(moq_net::Error::Old) => break,
-                    Err(err) => return Err(err.into()),
-                },
+            // Intentionally don't select on `stop.changed()` here: finish
+            // the current group so its final group-end index entry is written.
+            let frame = match group.read_frame().await {
+                Ok(Some(frame)) => frame,
+                Ok(None) => break,
+                Err(moq_net::Error::Old) => break,
+                Err(err) => return Err(err.into()),
             };
 
             // The recording format treats the raw value as microseconds.
@@ -509,32 +517,36 @@ async fn record_track(
             buffered.push((timestamp_us, encoded));
         }
 
-        if buffered.is_empty() {
-            continue;
+        if !buffered.is_empty() {
+            let last = buffered.len() - 1;
+            let mut group_bytes = 0_u64;
+
+            for (position, (timestamp_us, encoded)) in buffered.iter().enumerate() {
+                let encoded_len = u64::try_from(encoded.len())?;
+                index.write_all(&timestamp_us.to_be_bytes())?;
+                index.write_all(&offset.to_be_bytes())?;
+                index.write_all(&encoded_len.to_be_bytes())?;
+                index.write_all(&[u8::from(position == last)])?;
+                frames.write_all(encoded)?;
+
+                offset = offset
+                    .checked_add(encoded_len)
+                    .ok_or_else(|| anyhow!("offset overflow"))?;
+                group_bytes += encoded_len;
+            }
+
+            progress
+                .frames
+                .fetch_add(buffered.len() as u64, Ordering::Relaxed);
+            progress.groups.fetch_add(1, Ordering::Relaxed);
+            progress.bytes.fetch_add(group_bytes, Ordering::Relaxed);
         }
 
-        let last = buffered.len() - 1;
-        let mut group_bytes = 0_u64;
-
-        for (position, (timestamp_us, encoded)) in buffered.iter().enumerate() {
-            let encoded_len = u64::try_from(encoded.len())?;
-            index.write_all(&timestamp_us.to_be_bytes())?;
-            index.write_all(&offset.to_be_bytes())?;
-            index.write_all(&encoded_len.to_be_bytes())?;
-            index.write_all(&[u8::from(position == last)])?;
-            frames.write_all(encoded)?;
-
-            offset = offset
-                .checked_add(encoded_len)
-                .ok_or_else(|| anyhow!("offset overflow"))?;
-            group_bytes += encoded_len;
+        // The current group has been fully read and written. Stop before
+        // receiving another group if Ctrl-C arrived while this one was active.
+        if *stop.borrow() {
+            break 'recording;
         }
-
-        progress
-            .frames
-            .fetch_add(buffered.len() as u64, Ordering::Relaxed);
-        progress.groups.fetch_add(1, Ordering::Relaxed);
-        progress.bytes.fetch_add(group_bytes, Ordering::Relaxed);
     }
 
     frames.flush()?;
