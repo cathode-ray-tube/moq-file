@@ -1,7 +1,14 @@
 import * as Moq from "@moq/net";
-import { mkdir, mkdtemp, open, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, open, rm, stat } from "node:fs/promises";
 import path from "node:path";
-import { encodeContainerHeader, encodeContainerTrailer, encodeFrame, encodeIndexEntry, type Metadata, type SectionDescriptor } from "../core/container.js";
+import {
+	encodeContainerHeader,
+	encodeContainerTrailer,
+	encodeFrame,
+	encodeIndexEntry,
+	type Metadata,
+	type SectionDescriptor,
+} from "../core/container.js";
 import { catalogTrackNames, safeComponent, selected } from "../core/tracks.js";
 import { NodeFileSink } from "./io.js";
 import { readTrack, timestampMicros } from "./moq.js";
@@ -99,9 +106,11 @@ async function finalizeContainer(
 	const trackMetadata = tracks.map((track) => {
 		const index = descriptors.get(`${track.name}:index`);
 		const frames = descriptors.get(`${track.name}:frames`);
+
 		if (!index || !frames) {
 			throw new Error(`missing section for track ${track.name}`);
 		}
+
 		return { name: track.name, index, frames };
 	});
 
@@ -143,14 +152,19 @@ export async function record(options: RecordOptions): Promise<void> {
 	const exclude = options.exclude ?? [];
 	const url = new URL(options.relayUrl);
 	const origin = new Moq.Origin.Producer();
-	let connection: Awaited<ReturnType<typeof Moq.Connection.connect>> | undefined;
+
+	let connection:
+		| Awaited<ReturnType<typeof Moq.Connection.connect>>
+		| undefined;
 	let request: any;
 	let tempDir: string | undefined;
 
 	try {
 		connection = await Moq.Connection.connect({ url, consume: origin });
 
-		const broadcastRequest = origin.request(Moq.Path.from(options.broadcastName));
+		const broadcastRequest = origin.request(
+			Moq.Path.from(options.broadcastName),
+		);
 		request = broadcastRequest;
 
 		const broadcast = await broadcastRequest.broadcast();
@@ -182,7 +196,10 @@ export async function record(options: RecordOptions): Promise<void> {
 		const outputDirectory = path.dirname(path.resolve(options.output));
 		await mkdir(outputDirectory, { recursive: true });
 		tempDir = await mkdtemp(
-			path.join(outputDirectory, `.${safeComponent(options.broadcastName)}.recording-`),
+			path.join(
+				outputDirectory,
+				`.${safeComponent(options.broadcastName)}.recording-`,
+			),
 		);
 
 		const catalogPath = path.join(tempDir, "catalog.frames");
@@ -209,12 +226,17 @@ export async function record(options: RecordOptions): Promise<void> {
 				let offset = 0;
 
 				try {
-					for await (const group of readTrack(name, track, options.signal)) {
+					for await (const group of readTrack(
+						name,
+						track,
+						options.signal,
+					)) {
 						for (let i = 0; i < group.frames.length; i++) {
-							if (options.signal.aborted) return;
-
 							const frame = group.frames[i];
-							const encoded = encodeFrame(frame.timestamp, frame.payload);
+							const encoded = encodeFrame(
+								frame.timestamp,
+								frame.payload,
+							);
 							const indexEntry = encodeIndexEntry({
 								timestamp: frame.timestamp,
 								offset,
@@ -235,7 +257,9 @@ export async function record(options: RecordOptions): Promise<void> {
 
 			tasks.push(
 				task.catch((error: unknown) => {
-					taskErrors.push(new Error(`recording track ${name} failed`, { cause: error }));
+					taskErrors.push(
+						new Error(`recording track ${name} failed`, { cause: error }),
+					);
 				}),
 			);
 		}
@@ -243,12 +267,16 @@ export async function record(options: RecordOptions): Promise<void> {
 		console.log("Recording. Abort the supplied signal to stop.");
 		await waitForAbort(options.signal);
 
-		// Closing the request releases readers blocked while waiting for another group.
-		broadcastRequest.close();
+		// Readers stop between groups after abort. Wait for them to finish
+		// draining any group they already received before closing the request.
 		await Promise.all(tasks);
+		broadcastRequest.close();
 
 		if (taskErrors.length > 0) {
-			throw new AggregateError(taskErrors, "one or more recording tracks failed");
+			throw new AggregateError(
+				taskErrors,
+				"one or more recording tracks failed",
+			);
 		}
 
 		await finalizeContainer(options.output, catalogPath, trackFiles);
