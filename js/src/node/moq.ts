@@ -31,10 +31,46 @@ export async function* readTrack(
 	const subscriber = track.subscribe();
 
 	for (;;) {
+		if (signal?.aborted) return;
+
 		let group: any;
 
 		try {
-			group = await subscriber.recvGroup();
+			if (!signal) {
+				group = await subscriber.recvGroup();
+			} else {
+				const result = await new Promise<
+					{ type: "group"; group: any } | { type: "abort" }
+				>((resolve, reject) => {
+					const cleanup = () => {
+						signal.removeEventListener("abort", onAbort);
+					};
+
+					const onAbort = () => {
+						cleanup();
+						resolve({ type: "abort" });
+					};
+
+					signal.addEventListener("abort", onAbort, { once: true });
+
+					subscriber.recvGroup().then(
+						(receivedGroup: any) => {
+							cleanup();
+							resolve({ type: "group", group: receivedGroup });
+						},
+						(error: unknown) => {
+							cleanup();
+							reject(error);
+						},
+					);
+
+					// Cover aborts that happen just before the listener is added.
+					if (signal.aborted) onAbort();
+				});
+
+				if (result.type === "abort") return;
+				group = result.group;
+			}
 		} catch (error) {
 			if (signal?.aborted) return;
 			throw error;
@@ -44,13 +80,14 @@ export async function* readTrack(
 
 		const frames: MoqFrame[] = [];
 
+		// Once a group has arrived, drain it fully. Abort only stops the
+		// reader from requesting a subsequent group.
 		for (;;) {
 			let frame: any;
 
 			try {
 				frame = await group.readFrame();
 			} catch (error) {
-				if (signal?.aborted) return;
 				if (error instanceof Moq.Errors.Stream) break;
 				throw error;
 			}
