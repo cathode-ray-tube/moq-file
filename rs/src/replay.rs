@@ -3,7 +3,6 @@ use moq_net::{track::Info, Timestamp, Timescale};
 use std::{
     fs::File,
     io::{self, Read, Seek, SeekFrom, Write},
-    path::PathBuf,
     time::Duration,
 };
 use tokio::task::JoinSet;
