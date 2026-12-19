@@ -49,9 +49,9 @@ mod tests {
     use crate::{
         container::{
             finalize, load_entries, read_container, read_frame_payload,
-            write_single_frame_section, VERSION,
+            write_single_frame_section
         },
-        format::{ReplaySource, CATALOG_TRACK},
+        format::{ReplaySource, CATALOG_TRACK, VERSION},
         util::{format_duration, safe_component, selected},
     };
 
