@@ -35,8 +35,8 @@ pub struct ReplayOptions {
     pub exclude_tracks: Vec<String>,
     /// Verify section hashes and any signature. Defaults to `true`.
     pub verify: bool,
-    /// Algorithm and hex-encoded trusted public key.
-    pub public_key: Option<(String, String)>,
+    /// Hex-encoded trusted public key; its algorithm is inferred from its length.
+    pub public_key: Option<String>,
 }
 
 /// Record a broadcast. Stops on Ctrl-C, finishes the current group, and writes
