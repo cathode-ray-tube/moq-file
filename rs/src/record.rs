@@ -157,11 +157,24 @@ async fn record_broadcast(
     eprintln!();
     let _ = stop_tx.send(true);
 
-    while let Some(result) = tasks.join_next().await {
-        result.context("recorder task panicked")??;
-    }
+    let mut task_error = None;
 
-    finalize(output, catalog_path, tracks)?;
+while let Some(result) = tasks.join_next().await {
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => task_error.get_or_insert(err),
+        Err(err) => {
+            task_error.get_or_insert_with(|| anyhow!("recorder task panicked: {err}"));
+        }
+    };
+}
+
+finalize(output, catalog_path, tracks)?;
+eprintln!("Saved recording: {}", output.display());
+
+if let Some(err) = task_error {
+    return Err(err);
+}
     eprintln!("Saved recording: {}", output.display());
     Ok(())
 }
