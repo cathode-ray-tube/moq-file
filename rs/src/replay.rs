@@ -63,7 +63,7 @@ pub(crate) async fn replay_impl(options: ReplayOptions) -> anyhow::Result<()> {
         section: container.metadata.catalog.clone(),
         index: None,
     };
-    let catalog_entries = load_entries(&file, &catalog_source)?;
+    let catalog_entries = load_entries(&file, &catalog_source, container.data_offset)?;
     let (_, catalog_offset, catalog_len, _) = catalog_entries
         .first()
         .copied()
@@ -97,7 +97,7 @@ pub(crate) async fn replay_impl(options: ReplayOptions) -> anyhow::Result<()> {
             section: track.frames.clone(),
             index: Some(track.index.clone()),
         };
-        let entries = load_entries(&file, &source)?;
+        let entries = load_entries(&file, &source, container.data_offset)?;
 
         let duration_us = entries
             .first()
