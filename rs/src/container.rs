@@ -414,10 +414,12 @@ fn section_descriptor<'a>(metadata: &'a Metadata, name: &str) -> Result<&'a Sect
     Err(anyhow!("missing section descriptor `{name}`"))
 }
 
-pub(crate) fn load_entries(path: &Path, source: &ReplaySource) -> Result<Vec<IndexEntry>> {
+pub(crate) fn load_entries(
+    path: &Path,
+    source: &ReplaySource,
+    data_offset: u64,
+) -> Result<Vec<IndexEntry>> {
     let mut file = File::open(path)?;
-    let container = read_container(path, true, None)?;
-    let data_offset = container.data_offset;
 
     if let Some(index) = &source.index {
         if index.length % INDEX_ENTRY_SIZE != 0 {
