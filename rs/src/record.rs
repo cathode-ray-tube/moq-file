@@ -16,6 +16,7 @@ use crate::{
     container::{finalize, write_single_frame_section},
     util::{safe_component, selected},
     RecordOptions,
+};
 
 #[derive(Default)]
 struct RecordProgress {
