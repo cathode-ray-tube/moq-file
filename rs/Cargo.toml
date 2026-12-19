@@ -1,12 +1,12 @@
 # Cargo.toml
 [package]
 name = "moq-file"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Record and replay MoQ broadcasts"
 license = "MIT OR Apache-2.0"
 keywords = ["moq", "streaming", "media", "recorder", "replay"]
-categories = ["command-line-utilities"]
+categories = ["command-line-utilities", "network-programming", "multimedia"]
 include = [
     "src/**",
     "Cargo.toml",
