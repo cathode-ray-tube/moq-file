@@ -1,7 +1,12 @@
 use serde::{Deserialize, Serialize};
-
 pub(crate) const MAGIC: &[u8; 7] = b"MOQFILE";
-pub(crate) const VERSION: u32 = 2;
+pub(crate) const INTEGRITY_MAGIC: &[u8; 7] = b"MOQHASH";
+pub(crate) const VERSION: u32 = 3;
+
+pub(crate) const INTEGRITY_DOMAIN: &[u8] = b"MOQFILE-INTEGRITY-V3";
+pub(crate) const LEAF_DOMAIN: &[u8] = b"MOQFILE-LEAF-V3";
+pub(crate) const NODE_DOMAIN: &[u8] = b"MOQFILE-NODE-V3";
+
 pub(crate) const CATALOG_TRACK: &str = "catalog.json";
 pub(crate) const INDEX_ENTRY_SIZE: u64 = 25;
 
