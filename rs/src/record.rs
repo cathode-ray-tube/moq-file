@@ -1,7 +1,9 @@
 use anyhow::{anyhow, Context, Result};
 use moq_net::track::Subscription;
+use rand::RngCore;
 use std::{
-    fs::{self, File},
+    ffi::OsString,
+    fs::{self, File, OpenOptions},
     io::{self, BufWriter, Write},
     path::{Path, PathBuf},
     sync::{
@@ -14,6 +16,7 @@ use tokio::{sync::watch, task::JoinSet};
 
 use crate::{
     container::{finalize, write_single_frame_section},
+    integrity::{parse_seed, SignatureAlgorithm},
     util::{safe_component, selected},
     RecordOptions,
 };
@@ -32,7 +35,20 @@ pub(crate) async fn record_impl(options: RecordOptions) -> Result<()> {
         output,
         include_tracks,
         exclude_tracks,
+        signing_algorithm,
+        signing_seed,
     } = options;
+
+    let signing_algorithm = signing_algorithm
+        .as_deref()
+        .map(parse_signature_algorithm)
+        .transpose()?;
+
+    if signing_seed.is_some() && signing_algorithm.is_none() {
+        return Err(anyhow!(
+            "--signing-seed requires --signing-algorithm"
+        ));
+    }
 
     let output = output.unwrap_or_else(|| {
         PathBuf::from("recordings")
@@ -68,6 +84,8 @@ pub(crate) async fn record_impl(options: RecordOptions) -> Result<()> {
         &output,
         &include_tracks,
         &exclude_tracks,
+        signing_algorithm,
+        signing_seed.as_deref(),
     );
 
     tokio::select! {
@@ -81,6 +99,74 @@ pub(crate) async fn record_impl(options: RecordOptions) -> Result<()> {
     Ok(())
 }
 
+fn parse_signature_algorithm(value: &str) -> Result<SignatureAlgorithm> {
+    match value.to_ascii_lowercase().as_str() {
+        "ed25519" => Ok(SignatureAlgorithm::Ed25519),
+        "mldsa44" | "ml-dsa-44" => Ok(SignatureAlgorithm::MlDsa44),
+        "mldsa65" | "ml-dsa-65" => Ok(SignatureAlgorithm::MlDsa65),
+        "mldsa87" | "ml-dsa-87" => Ok(SignatureAlgorithm::MlDsa87),
+        _ => Err(anyhow!(
+            "unsupported signing algorithm `{value}`; use ed25519, mldsa44, mldsa65, or mldsa87"
+        )),
+    }
+}
+
+fn load_signing_seed(
+    input: Option<&str>,
+    algorithm: SignatureAlgorithm,
+    output: &Path,
+) -> Result<[u8; 32]> {
+    if let Some(input) = input {
+        // A bare 64-character hexadecimal seed is accepted directly.
+        if input.len() == 64 && input.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return parse_seed(input, algorithm);
+        }
+
+        let contents = fs::read_to_string(input)
+            .with_context(|| format!("reading signing seed file `{input}`"))?;
+        return parse_seed(&contents, algorithm);
+    }
+
+    let mut seed = [0_u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut seed);
+
+    let mut seed_path = OsString::from(output.as_os_str());
+    seed_path.push(".signing-seed");
+    let seed_path = PathBuf::from(seed_path);
+
+    let contents = format!("{}\n{}\n", algorithm.seed_label(), hex::encode(seed));
+    write_private_seed_file(&seed_path, contents.as_bytes())
+        .with_context(|| format!("saving generated signing seed to {}", seed_path.display()))?;
+
+    eprintln!("Saved signing seed: {}", seed_path.display());
+    Ok(seed)
+}
+
+#[cfg(unix)]
+fn write_private_seed_file(path: &Path, contents: &[u8]) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(contents)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn write_private_seed_file(path: &Path, contents: &[u8]) -> Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    file.write_all(contents)?;
+    file.sync_all()?;
+    Ok(())
+}
+
 async fn record_broadcast(
     origin: moq_net::origin::Consumer,
     broadcast_name: &str,
@@ -88,6 +174,8 @@ async fn record_broadcast(
     output: &Path,
     include_tracks: &[String],
     exclude_tracks: &[String],
+    signing_algorithm: Option<SignatureAlgorithm>,
+    signing_seed_input: Option<&str>,
 ) -> Result<()> {
     let broadcast = tokio::time::timeout(
         Duration::from_secs(30),
@@ -202,7 +290,14 @@ async fn record_broadcast(
         }
     }
 
-    finalize(output, catalog_path, tracks).context("finalizing recording")?;
+    let signing = signing_algorithm
+        .map(|algorithm| {
+            load_signing_seed(signing_seed_input, algorithm, output)
+                .map(|seed| (algorithm, seed))
+        })
+        .transpose()?;
+
+    finalize(output, catalog_path, tracks, signing).context("finalizing recording")?;
 
     if let Some(err) = task_error {
         return Err(err);
@@ -330,6 +425,12 @@ async fn record_track(
             break;
         }
     }
+
+    frames.flush().context("flushing frames file")?;
+    index.flush().context("flushing index file")?;
+    Ok(())
+}
+
 
     frames.flush().context("flushing frames file")?;
     index.flush().context("flushing index file")?;
