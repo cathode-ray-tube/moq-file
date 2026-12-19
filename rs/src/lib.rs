@@ -2,6 +2,7 @@ pub mod cli;
 
 mod container;
 mod format;
+mod integrity;
 mod record;
 mod replay;
 mod util;
@@ -17,6 +18,10 @@ pub struct RecordOptions {
     pub output: Option<PathBuf>,
     pub include_tracks: Vec<String>,
     pub exclude_tracks: Vec<String>,
+    /// Signature algorithm: `ed25519`, `mldsa44`, `mldsa65`, or `mldsa87`.
+    pub signing_algorithm: Option<String>,
+    /// A 64-character hex seed, or a path to a labeled seed file.
+    pub signing_seed: Option<String>,
 }
 
 /// Options for replaying a recording to a MoQ relay.
@@ -28,6 +33,10 @@ pub struct ReplayOptions {
     pub broadcast_name: Option<String>,
     pub include_tracks: Vec<String>,
     pub exclude_tracks: Vec<String>,
+    /// Verify section hashes and any signature. Defaults to `true`.
+    pub verify: bool,
+    /// Algorithm and hex-encoded trusted public key.
+    pub public_key: Option<(String, String)>,
 }
 
 /// Record a broadcast. Stops on Ctrl-C, finishes the current group, and writes
