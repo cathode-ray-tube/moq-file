@@ -1,4 +1,4 @@
-# moq-file Recorder and Player
+# moq-file Record and Replay
 
 `moq-file` records a MoQ broadcast to a `.moq` file and replays that recording to a relay. Recordings include the Hang catalog and its audio and video rendition tracks. Replay publishes the catalog and selected tracks with their recorded timing.
 
