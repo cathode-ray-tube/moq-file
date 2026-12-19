@@ -173,7 +173,10 @@ async fn record_track(
     mut stop: watch::Receiver<bool>,
     progress: Arc<RecordProgress>,
 ) -> Result<()> {
-    let mut subscriber = track.subscribe(Subscription::default()).await?;
+    let mut subscriber = track
+    .subscribe(Subscription::default())
+    .await
+    .context("subscribing to track")?;
     let mut frames = BufWriter::new(File::create(&frames_path)?);
     let mut index = BufWriter::new(File::create(&index_path)?);
     let mut offset = 0_u64;
