@@ -45,7 +45,10 @@ pub(crate) async fn record_impl(options: RecordOptions) -> Result<()> {
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
 
-    let temp_dir = parent.join(format!(".{}.recording", safe_component(&broadcast_name)));
+    let temp_dir = parent.join(format!(
+        ".{}.recording",
+        safe_component(&broadcast_name)
+    ));
     fs::create_dir_all(&temp_dir)?;
 
     let origin = moq_tokio::origin::spawn();
@@ -138,10 +141,27 @@ async fn record_broadcast(
 
     eprintln!("Recording. Press Ctrl-C to stop.");
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
+    let mut task_error = None;
 
     loop {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => break,
+
+            result = tasks.join_next(), if !tasks.is_empty() => {
+                match result {
+                    Some(Ok(Ok(()))) => {}
+                    Some(Ok(Err(err))) => {
+                        task_error = Some(err);
+                        break;
+                    }
+                    Some(Err(err)) => {
+                        task_error = Some(anyhow!("recorder task panicked: {err}"));
+                        break;
+                    }
+                    None => break,
+                }
+            }
+
             _ = ticker.tick() => {
                 eprint!(
                     "\rRecording: {} frames | {} groups | {} bytes",
@@ -157,31 +177,24 @@ async fn record_broadcast(
     eprintln!();
     let _ = stop_tx.send(true);
 
-    let mut task_error = None;
+    while let Some(result) = tasks.join_next().await {
+        let err = match result {
+            Ok(Ok(())) => continue,
+            Ok(Err(err)) => err,
+            Err(err) => anyhow!("recorder task panicked: {err}"),
+        };
 
-while let Some(result) = tasks.join_next().await {
-    match result {
-        Ok(Ok(())) => {}
-        Ok(Err(err)) => {
-            task_error.get_or_insert(err);
-        }
-        Err(err) => {
-            task_error.get_or_insert_with(|| anyhow!("recorder task panicked: {err}"));
+        if task_error.is_none() {
+            task_error = Some(err);
         }
     }
-}
 
-finalize(output, catalog_path, tracks)?;
-eprintln!("Saved recording: {}", output.display());
+    finalize(output, catalog_path, tracks)?;
 
-if let Some(err) = task_error {
-    return Err(err);
-}
-eprintln!("Saved recording: {}", output.display());
+    if let Some(err) = task_error {
+        return Err(err);
+    }
 
-if let Some(err) = task_error {
-    return Err(err);
-}
     eprintln!("Saved recording: {}", output.display());
     Ok(())
 }
@@ -194,9 +207,9 @@ async fn record_track(
     progress: Arc<RecordProgress>,
 ) -> Result<()> {
     let mut subscriber = track
-    .subscribe(Subscription::default())
-    .await
-    .context("subscribing to track")?;
+        .subscribe(Subscription::default())
+        .await
+        .context("subscribing to track")?;
     let mut frames = BufWriter::new(File::create(&frames_path)?);
     let mut index = BufWriter::new(File::create(&index_path)?);
     let mut offset = 0_u64;
