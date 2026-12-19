@@ -220,10 +220,13 @@ async fn record_track(
     mut stop: watch::Receiver<bool>,
     progress: Arc<RecordProgress>,
 ) -> Result<()> {
-    let mut subscriber = track
+    let subscriber = track
         .subscribe(Subscription::default())
         .await
         .with_context(|| format!("subscribing to track {track_name}"))?;
+
+    // Ordered reading advances beyond a group whose frame read ended with an error.
+    let mut ordered = subscriber.ordered();
 
     let mut frames = BufWriter::new(
         File::create(&frames_path)
@@ -236,27 +239,14 @@ async fn record_track(
     let mut offset = 0_u64;
     let mut group_number = 0_u64;
 
-    'recording: loop {
-        let group = tokio::select! {
+    loop {
+        let next = tokio::select! {
             _ = stop.changed() => break,
-            result = subscriber.recv_group() => match result {
-                Ok(group) => group,
-                Err(moq_net::Error::Old) => {
-                    eprintln!("track={track_name} recv_group=old; retrying");
-
-                    tokio::select! {
-                        _ = stop.changed() => break,
-                        _ = tokio::time::sleep(Duration::from_millis(100)) => continue,
-                    }
-                }
-                Err(err) => {
-                    return Err(err)
-                        .with_context(|| format!("receiving group on track {track_name}"));
-                }
-            },
+            result = ordered.next_group() => result
+                .with_context(|| format!("reading next group on track {track_name}"))?,
         };
 
-        let Some(mut group) = group else {
+        let Some(mut group) = next else {
             break;
         };
 
@@ -265,7 +255,6 @@ async fn record_track(
         let mut buffered: Vec<(u64, Vec<u8>)> = Vec::new();
         let mut end_reason = "complete";
         let mut stopping = false;
-        let mut discard_group = false;
 
         loop {
             let frame = tokio::select! {
@@ -277,17 +266,13 @@ async fn record_track(
                 result = group.read_frame() => match result {
                     Ok(Some(frame)) => frame,
                     Ok(None) => break,
-                    Err(moq_net::Error::Old) => {
-                        end_reason = "old";
-                        discard_group = true;
-                        break;
-                    }
                     Err(err) => {
-                        return Err(err).with_context(|| {
-                            format!(
-                                "reading frame from group {group_number} on track {track_name}"
-                            )
-                        });
+                        end_reason = "read_error";
+                        eprintln!(
+                            "track={track_name} group={group_number} \
+                             read ended early: {err}"
+                        );
+                        break;
                     }
                 }
             };
@@ -311,12 +296,6 @@ async fn record_track(
              first_ts={first_timestamp:?} last_ts={last_timestamp:?} end={end_reason}",
             buffered.len(),
         );
-
-        // An old group may have been only partly read. Do not write it as
-        // a complete group; move on to the next group instead.
-        if discard_group {
-            continue 'recording;
-        }
 
         if !buffered.is_empty() {
             let last = buffered.len() - 1;
@@ -348,7 +327,7 @@ async fn record_track(
         }
 
         if stopping || *stop.borrow() {
-            break 'recording;
+            break;
         }
     }
 
