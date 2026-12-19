@@ -35,7 +35,7 @@ pub struct ReplayOptions {
     pub exclude_tracks: Vec<String>,
     /// Verify section hashes and any signature. Defaults to `true`.
     pub verify: bool,
-    /// Hex-encoded trusted public key; its algorithm is inferred from its length.
+    /// Hex-encoded trusted public key. Its algorithm is inferred from its length.
     pub public_key: Option<String>,
 }
 
@@ -53,16 +53,110 @@ pub async fn replay(options: ReplayOptions) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use anyhow::Result;
-    use std::fs;
+    use std::{
+        fs::{self, File, OpenOptions},
+        io::{Read, Seek, SeekFrom, Write},
+        path::{Path, PathBuf},
+    };
 
     use crate::{
         container::{
             finalize, load_entries, read_container, read_frame_payload,
-            write_single_frame_section
+            write_single_frame_section,
         },
-        format::{ReplaySource, CATALOG_TRACK, VERSION},
+        format::{
+            ReplaySource, CATALOG_TRACK, INTEGRITY_MAGIC, MAGIC, VERSION,
+        },
+        integrity::{
+            derive_signing_identity, merkle_root, parse_seed, IntegrityManifest,
+            SectionHash, SignatureAlgorithm,
+        },
         util::{format_duration, safe_component, selected},
     };
+
+    struct Fixture {
+        dir: tempfile::TempDir,
+        output: PathBuf,
+        catalog_payload: Vec<u8>,
+        encoded_frame: Vec<u8>,
+        track_payload: Vec<u8>,
+    }
+
+    fn make_fixture(
+        signing: Option<(SignatureAlgorithm, [u8; 32])>,
+    ) -> Result<Fixture> {
+        let dir = tempfile::tempdir()?;
+        let catalog_path = dir.path().join("catalog.frames");
+        let frames_path = dir.path().join("video.frames");
+        let index_path = dir.path().join("video.index");
+        let output = dir.path().join("recording.moq");
+
+        let catalog_payload = br#"{"video":{"renditions":{"video":{}}}}"#.to_vec();
+        write_single_frame_section(&catalog_path, 0, &catalog_payload)?;
+
+        let track_payload = b"frame-payload".to_vec();
+        let mut encoded_frame = Vec::new();
+        encoded_frame.extend_from_slice(&42_u64.to_be_bytes());
+        encoded_frame.extend_from_slice(&(track_payload.len() as u64).to_be_bytes());
+        encoded_frame.extend_from_slice(&track_payload);
+        fs::write(&frames_path, &encoded_frame)?;
+
+        let mut index = Vec::new();
+        index.extend_from_slice(&42_u64.to_be_bytes()); // timestamp
+        index.extend_from_slice(&0_u64.to_be_bytes()); // frame offset
+        index.extend_from_slice(&(encoded_frame.len() as u64).to_be_bytes());
+        index.push(1); // ends the group
+        fs::write(&index_path, index)?;
+
+        finalize(
+            &output,
+            catalog_path,
+            vec![("video".to_owned(), index_path, frames_path)],
+            signing,
+        )?;
+
+        Ok(Fixture {
+            dir,
+            output,
+            catalog_payload,
+            encoded_frame,
+            track_payload,
+        })
+    }
+
+    fn flip_byte(path: &Path, offset: u64) -> Result<()> {
+        let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+        file.seek(SeekFrom::Start(offset))?;
+        let mut byte = [0_u8; 1];
+        file.read_exact(&mut byte)?;
+        byte[0] ^= 0x01;
+        file.seek(SeekFrom::Start(offset))?;
+        file.write_all(&byte)?;
+        file.flush()?;
+        Ok(())
+    }
+
+    fn read_manifest(path: &Path) -> Result<IntegrityManifest> {
+        let mut file = File::open(path)?;
+        let file_len = file.metadata()?.len();
+
+        file.seek(SeekFrom::End(-8))?;
+        let mut length_bytes = [0_u8; 8];
+        file.read_exact(&mut length_bytes)?;
+        let manifest_len = u64::from_be_bytes(length_bytes);
+
+        // Trailer layout is marker (7 bytes), manifest length (8 bytes),
+        // followed by the manifest. The length field is immediately before it.
+        let manifest_start = file_len
+            .checked_sub(manifest_len)
+            .ok_or_else(|| anyhow::anyhow!("manifest length exceeds file size"))?;
+        file.seek(SeekFrom::Start(manifest_start))?;
+
+        let capacity = usize::try_from(manifest_len)?;
+        let mut bytes = vec![0; capacity];
+        file.read_exact(&mut bytes)?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
 
     #[test]
     fn safe_component_is_hex_encoded() {
@@ -91,40 +185,10 @@ mod tests {
     }
 
     #[test]
-    fn container_round_trips_catalog_and_indexed_track() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let catalog_path = temp.path().join("catalog.frames");
-        let frames_path = temp.path().join("video.frames");
-        let index_path = temp.path().join("video.index");
-        let output_path = temp.path().join("recording.moq");
+    fn unsigned_v3_container_round_trips_sections_and_indexes() -> Result<()> {
+        let fixture = make_fixture(None)?;
+        let container = read_container(&fixture.output, true, None)?;
 
-        let catalog_payload = br#"{"video":{"renditions":{"video":{}}}}"#;
-        write_single_frame_section(&catalog_path, 0, catalog_payload)?;
-
-        let track_payload = b"frame-payload";
-        let encoded = {
-            let mut bytes = Vec::new();
-            bytes.extend_from_slice(&42_u64.to_be_bytes());
-            bytes.extend_from_slice(&(track_payload.len() as u64).to_be_bytes());
-            bytes.extend_from_slice(track_payload);
-            bytes
-        };
-        fs::write(&frames_path, &encoded)?;
-
-        let mut index = Vec::new();
-        index.extend_from_slice(&42_u64.to_be_bytes()); // timestamp
-        index.extend_from_slice(&0_u64.to_be_bytes()); // frame offset
-        index.extend_from_slice(&(encoded.len() as u64).to_be_bytes()); // encoded length
-        index.push(1); // ends the group
-        fs::write(&index_path, index)?;
-
-        finalize(
-            &output_path,
-            catalog_path,
-            vec![("video".to_owned(), index_path, frames_path)],
-        )?;
-
-        let container = read_container(&output_path)?;
         assert_eq!(container.metadata.container_version, VERSION);
         assert_eq!(container.metadata.tracks.len(), 1);
         assert_eq!(container.metadata.tracks[0].name, "video");
@@ -134,17 +198,18 @@ mod tests {
             section: container.metadata.catalog.clone(),
             index: None,
         };
-        let catalog_entries = load_entries(&output_path, &catalog_source)?;
+        let catalog_entries =
+            load_entries(&fixture.output, &catalog_source, container.data_offset)?;
         assert_eq!(catalog_entries.len(), 1);
 
         let catalog = read_frame_payload(
-            &output_path,
+            &fixture.output,
             container.data_offset,
             &catalog_source.section,
             catalog_entries[0].1,
             catalog_entries[0].2,
         )?;
-        assert_eq!(catalog, catalog_payload);
+        assert_eq!(catalog, fixture.catalog_payload);
 
         let track = &container.metadata.tracks[0];
         let track_source = ReplaySource {
@@ -152,28 +217,232 @@ mod tests {
             section: track.frames.clone(),
             index: Some(track.index.clone()),
         };
-        let entries = load_entries(&output_path, &track_source)?;
-        assert_eq!(entries, vec![(42, 0, encoded.len() as u64, true)]);
+        let entries = load_entries(&fixture.output, &track_source, container.data_offset)?;
+        assert_eq!(
+            entries,
+            vec![(42, 0, fixture.encoded_frame.len() as u64, true)]
+        );
 
         let payload = read_frame_payload(
-            &output_path,
+            &fixture.output,
             container.data_offset,
             &track.frames,
             entries[0].1,
             entries[0].2,
         )?;
-        assert_eq!(payload, track_payload);
+        assert_eq!(payload, fixture.track_payload);
 
         Ok(())
     }
 
     #[test]
-    fn rejects_invalid_magic() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let path = temp.path().join("invalid.moq");
-        fs::write(&path, b"not-a-moq-file")?;
+    fn unsigned_v3_manifest_has_hashes_but_no_signature() -> Result<()> {
+        let fixture = make_fixture(None)?;
+        let manifest = read_manifest(&fixture.output)?;
 
-        assert!(read_container(&path).is_err());
+        assert!(!manifest.sections.is_empty());
+        assert_eq!(manifest.signature, None);
+        assert_eq!(manifest.merkle_root.len(), 64);
+        Ok(())
+    }
+
+    #[test]
+    fn every_signature_algorithm_round_trips() -> Result<()> {
+        let algorithms = [
+            SignatureAlgorithm::Ed25519,
+            SignatureAlgorithm::MlDsa44,
+            SignatureAlgorithm::MlDsa65,
+            SignatureAlgorithm::MlDsa87,
+        ];
+
+        for (index, algorithm) in algorithms.into_iter().enumerate() {
+            let mut seed = [0_u8; 32];
+            seed[0] = u8::try_from(index + 1)?;
+
+            let fixture = make_fixture(Some((algorithm, seed)))?;
+            let identity = derive_signing_identity(algorithm, &seed)?;
+            let trusted_key = Some((algorithm, identity.public_key));
+
+            read_container(&fixture.output, true, trusted_key)?;
+            assert!(read_manifest(&fixture.output)?.signature.is_some());
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn wrong_trusted_key_is_rejected() -> Result<()> {
+        let algorithm = SignatureAlgorithm::Ed25519;
+        let seed = [7_u8; 32];
+        let fixture = make_fixture(Some((algorithm, seed)))?;
+
+        let wrong_identity = derive_signing_identity(algorithm, &[8_u8; 32])?;
+        assert!(read_container(
+            &fixture.output,
+            true,
+            Some((algorithm, wrong_identity.public_key)),
+        )
+        .is_err());
+
+        Ok(())
+    }
+
+    #[test]
+    fn verification_disabled_skips_content_hashes_but_still_parses_file() -> Result<()> {
+        let fixture = make_fixture(None)?;
+        let container = read_container(&fixture.output, true, None)?;
+        let catalog_offset = container
+            .data_offset
+            .checked_add(container.metadata.catalog.offset)
+            .ok_or_else(|| anyhow::anyhow!("catalog offset overflow"))?;
+
+        flip_byte(&fixture.output, catalog_offset)?;
+
+        assert!(read_container(&fixture.output, true, None).is_err());
+        assert!(read_container(&fixture.output, false, None).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn public_key_is_rejected_when_verification_is_disabled() -> Result<()> {
+        let fixture = make_fixture(None)?;
+        assert!(read_container(
+            &fixture.output,
+            false,
+            Some((SignatureAlgorithm::Ed25519, vec![0_u8; 32])),
+        )
+        .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn altered_catalog_index_and_frames_fail_verification() -> Result<()> {
+        for section_kind in ["catalog", "index", "frames"] {
+            let fixture = make_fixture(None)?;
+            let container = read_container(&fixture.output, true, None)?;
+
+            let descriptor = match section_kind {
+                "catalog" => &container.metadata.catalog,
+                "index" => &container.metadata.tracks[0].index,
+                "frames" => &container.metadata.tracks[0].frames,
+                _ => unreachable!(),
+            };
+            let absolute_offset = container
+                .data_offset
+                .checked_add(descriptor.offset)
+                .ok_or_else(|| anyhow::anyhow!("section offset overflow"))?;
+
+            flip_byte(&fixture.output, absolute_offset)?;
+            assert!(
+                read_container(&fixture.output, true, None).is_err(),
+                "tampered {section_kind} should fail verification"
+            );
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn altered_metadata_fails_verification_or_structural_parsing() -> Result<()> {
+        let fixture = make_fixture(None)?;
+
+        // The metadata begins immediately after the fixed header. Altering a
+        // byte may make JSON parsing fail, or it may parse and fail integrity.
+        flip_byte(&fixture.output, 19)?;
+        assert!(read_container(&fixture.output, true, None).is_err());
+
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_or_truncated_trailer_is_rejected() -> Result<()> {
+        let fixture = make_fixture(None)?;
+        let original = fs::read(&fixture.output)?;
+
+        // Truncating the final byte makes the declared manifest length invalid.
+        fs::write(&fixture.output, &original[..original.len() - 1])?;
+        assert!(read_container(&fixture.output, false, None).is_err());
+
+        fs::write(&fixture.output, &original)?;
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&fixture.output)?;
+        let trailer_marker_offset = original
+            .windows(INTEGRITY_MAGIC.len())
+            .rposition(|window| window == INTEGRITY_MAGIC)
+            .ok_or_else(|| anyhow::anyhow!("trailer marker not found"))?;
+        file.seek(SeekFrom::Start(trailer_marker_offset as u64))?;
+        file.write_all(b"BADMARK")?;
+        file.flush()?;
+
+        assert!(read_container(&fixture.output, false, None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn seed_parsing_accepts_bare_and_labeled_seed_and_rejects_mismatch() -> Result<()> {
+        let seed_hex = "ab".repeat(32);
+        let expected = [0xab_u8; 32];
+
+        assert_eq!(
+            parse_seed(&seed_hex, SignatureAlgorithm::MlDsa65)?,
+            expected
+        );
+        assert_eq!(
+            parse_seed(
+                &format!("mldsa65\n{seed_hex}"),
+                SignatureAlgorithm::MlDsa65
+            )?,
+            expected
+        );
+        assert!(parse_seed(
+            &format!("mldsa44\n{seed_hex}"),
+            SignatureAlgorithm::MlDsa65
+        )
+        .is_err());
+        assert!(parse_seed("abcd", SignatureAlgorithm::Ed25519).is_err());
+
+        Ok(())
+    }
+
+    #[test]
+    fn merkle_root_handles_one_two_and_odd_leaf_counts() -> Result<()> {
+        let sections = |count: usize| {
+            (0..count)
+                .map(|index| SectionHash {
+                    name: format!("section-{index}"),
+                    offset: (index as u64) * 10,
+                    length: 5,
+                    hash: hex::encode([u8::try_from(index + 1).unwrap(); 32]),
+                })
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(merkle_root(&sections(1))?, [1_u8; 32]);
+        assert_ne!(merkle_root(&sections(2))?, [0_u8; 32]);
+        assert_ne!(merkle_root(&sections(3))?, [0_u8; 32]);
+        assert!(merkle_root(&[]).is_err());
+
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_invalid_magic_and_unsupported_version() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+
+        let invalid_magic = dir.path().join("invalid-magic.moq");
+        fs::write(&invalid_magic, b"not-a-moq-file")?;
+        assert!(read_container(&invalid_magic, true, None).is_err());
+
+        let invalid_version = dir.path().join("invalid-version.moq");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(MAGIC);
+        bytes.extend_from_slice(&(VERSION + 1).to_be_bytes());
+        bytes.extend_from_slice(&0_u64.to_be_bytes());
+        fs::write(&invalid_version, bytes)?;
+        assert!(read_container(&invalid_version, true, None).is_err());
+
         Ok(())
     }
 }
