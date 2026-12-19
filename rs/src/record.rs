@@ -53,8 +53,10 @@ pub(crate) async fn record_impl(options: RecordOptions) -> Result<()> {
 
     let origin = moq_tokio::origin::spawn();
     let consumer = origin.consume();
-    let url = url::Url::parse(&relay_url)?;
-    let client = moq_tokio::connect::Config::default().init(Default::default())?;
+    let url = url::Url::parse(&relay_url).context("parsing relay URL")?;
+    let client = moq_tokio::connect::Config::default()
+        .init(Default::default())
+        .context("initializing MoQ client")?;
     let connection = client
         .with_subscriber(origin.clone())
         .connect(url);
@@ -92,17 +94,23 @@ async fn record_broadcast(
         origin.routed_broadcast(broadcast_name),
     )
     .await
-    .context("timed out waiting for broadcast")??;
+    .context("timed out waiting for broadcast")?
+    .context("waiting for broadcast")?;
 
-    let mut catalog = hang::Catalog::<()>::subscribe(&broadcast).await?;
+    let mut catalog = hang::Catalog::<()>::subscribe(&broadcast)
+        .await
+        .context("subscribing to catalog")?;
+
     let info = catalog
         .next()
-        .await?
+        .await
+        .context("reading catalog")?
         .ok_or_else(|| anyhow!("catalog track ended without a catalog"))?;
 
     let catalog_path = temp_dir.join("catalog.moq");
-    let catalog_json = info.to_json()?;
-    write_single_frame_section(&catalog_path, 0, catalog_json.as_ref())?;
+    let catalog_json = info.to_json().context("serializing catalog")?;
+    write_single_frame_section(&catalog_path, 0, catalog_json.as_ref())
+        .context("writing catalog")?;
 
     let (stop_tx, stop_rx) = watch::channel(false);
     let progress = Arc::new(RecordProgress::default());
@@ -123,13 +131,18 @@ async fn record_broadcast(
         }
 
         eprintln!("Recording track: {name}");
-        let track = broadcast.track(&name)?;
+
+        let track = broadcast
+            .track(&name)
+            .with_context(|| format!("looking up track {name}"))?;
+
         let safe_name = safe_component(&name);
         let safe_broadcast = safe_component(broadcast_name);
         let frames = temp_dir.join(format!("{safe_name}.{safe_broadcast}.frames"));
         let index = temp_dir.join(format!("{safe_name}.{safe_broadcast}.index"));
 
         tasks.spawn(record_track(
+            name.clone(),
             track,
             frames.clone(),
             index.clone(),
@@ -189,7 +202,7 @@ async fn record_broadcast(
         }
     }
 
-    finalize(output, catalog_path, tracks)?;
+    finalize(output, catalog_path, tracks).context("finalizing recording")?;
 
     if let Some(err) = task_error {
         return Err(err);
@@ -200,6 +213,7 @@ async fn record_broadcast(
 }
 
 async fn record_track(
+    track_name: String,
     track: moq_net::track::Consumer,
     frames_path: PathBuf,
     index_path: PathBuf,
@@ -209,18 +223,36 @@ async fn record_track(
     let mut subscriber = track
         .subscribe(Subscription::default())
         .await
-        .context("subscribing to track")?;
-    let mut frames = BufWriter::new(File::create(&frames_path)?);
-    let mut index = BufWriter::new(File::create(&index_path)?);
+        .with_context(|| format!("subscribing to track {track_name}"))?;
+
+    let mut frames = BufWriter::new(
+        File::create(&frames_path)
+            .with_context(|| format!("creating frames file {}", frames_path.display()))?,
+    );
+    let mut index = BufWriter::new(
+        File::create(&index_path)
+            .with_context(|| format!("creating index file {}", index_path.display()))?,
+    );
     let mut offset = 0_u64;
+    let mut group_number = 0_u64;
 
     'recording: loop {
         let group = tokio::select! {
             _ = stop.changed() => break,
             result = subscriber.recv_group() => match result {
                 Ok(group) => group,
-                Err(moq_net::Error::Old) => continue,
-                Err(err) => return Err(err.into()),
+                Err(moq_net::Error::Old) => {
+                    eprintln!("track={track_name} recv_group=old; retrying");
+
+                    tokio::select! {
+                        _ = stop.changed() => break,
+                        _ = tokio::time::sleep(Duration::from_millis(100)) => continue,
+                    }
+                }
+                Err(err) => {
+                    return Err(err)
+                        .with_context(|| format!("receiving group on track {track_name}"));
+                }
             },
         };
 
@@ -228,19 +260,42 @@ async fn record_track(
             break;
         };
 
-        let mut buffered: Vec<(u64, Vec<u8>)> = Vec::new();
+        group_number += 1;
 
-        // Once a group has been received, read through its boundary before
-        // honoring the stop request, so its final index entry is marked.
+        let mut buffered: Vec<(u64, Vec<u8>)> = Vec::new();
+        let mut end_reason = "complete";
+        let mut stopping = false;
+        let mut discard_group = false;
+
         loop {
-            let frame = match group.read_frame().await {
-                Ok(Some(frame)) => frame,
-                Ok(None) | Err(moq_net::Error::Old) => break,
-                Err(err) => return Err(err.into()),
+            let frame = tokio::select! {
+                _ = stop.changed() => {
+                    end_reason = "stopped";
+                    stopping = true;
+                    break;
+                }
+                result = group.read_frame() => match result {
+                    Ok(Some(frame)) => frame,
+                    Ok(None) => break,
+                    Err(moq_net::Error::Old) => {
+                        end_reason = "old";
+                        discard_group = true;
+                        break;
+                    }
+                    Err(err) => {
+                        return Err(err).with_context(|| {
+                            format!(
+                                "reading frame from group {group_number} on track {track_name}"
+                            )
+                        });
+                    }
+                }
             };
 
             let timestamp_us = frame.timestamp.value();
-            let payload_len = u64::try_from(frame.payload.len())?;
+            let payload_len = u64::try_from(frame.payload.len())
+                .context("frame payload length does not fit in u64")?;
+
             let mut encoded = Vec::with_capacity(16 + frame.payload.len());
             encoded.extend_from_slice(&timestamp_us.to_be_bytes());
             encoded.extend_from_slice(&payload_len.to_be_bytes());
@@ -248,12 +303,29 @@ async fn record_track(
             buffered.push((timestamp_us, encoded));
         }
 
+        let first_timestamp = buffered.first().map(|(timestamp, _)| *timestamp);
+        let last_timestamp = buffered.last().map(|(timestamp, _)| *timestamp);
+
+        eprintln!(
+            "track={track_name} group={group_number} frames={} \
+             first_ts={first_timestamp:?} last_ts={last_timestamp:?} end={end_reason}",
+            buffered.len(),
+        );
+
+        // An old group may have been only partly read. Do not write it as
+        // a complete group; move on to the next group instead.
+        if discard_group {
+            continue 'recording;
+        }
+
         if !buffered.is_empty() {
             let last = buffered.len() - 1;
             let mut group_bytes = 0_u64;
 
             for (position, (timestamp_us, encoded)) in buffered.iter().enumerate() {
-                let encoded_len = u64::try_from(encoded.len())?;
+                let encoded_len = u64::try_from(encoded.len())
+                    .context("encoded frame length does not fit in u64")?;
+
                 index.write_all(&timestamp_us.to_be_bytes())?;
                 index.write_all(&offset.to_be_bytes())?;
                 index.write_all(&encoded_len.to_be_bytes())?;
@@ -263,7 +335,9 @@ async fn record_track(
                 offset = offset
                     .checked_add(encoded_len)
                     .ok_or_else(|| anyhow!("offset overflow"))?;
-                group_bytes += encoded_len;
+                group_bytes = group_bytes
+                    .checked_add(encoded_len)
+                    .ok_or_else(|| anyhow!("group byte count overflow"))?;
             }
 
             progress
@@ -273,12 +347,12 @@ async fn record_track(
             progress.bytes.fetch_add(group_bytes, Ordering::Relaxed);
         }
 
-        if *stop.borrow() {
+        if stopping || *stop.borrow() {
             break 'recording;
         }
     }
 
-    frames.flush()?;
-    index.flush()?;
+    frames.flush().context("flushing frames file")?;
+    index.flush().context("flushing index file")?;
     Ok(())
 }
