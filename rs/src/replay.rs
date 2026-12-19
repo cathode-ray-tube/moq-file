@@ -10,6 +10,7 @@ use tokio::task::JoinSet;
 use crate::{
     container::{load_entries, read_container, read_frame_payload, read_u64},
     format::{ReplaySource, CATALOG_TRACK},
+    integrity::{decode_public_key, SignatureAlgorithm},
     util::{format_duration, selected},
     ReplayOptions,
 };
@@ -21,7 +22,20 @@ pub(crate) async fn replay_impl(options: ReplayOptions) -> anyhow::Result<()> {
         broadcast_name,
         include_tracks,
         exclude_tracks,
+        verify,
+        public_key,
     } = options;
+
+    if !verify && public_key.is_some() {
+        return Err(anyhow!(
+            "cannot supply --public-key when verification is disabled"
+        ));
+    }
+
+    let trusted_key = public_key
+        .as_deref()
+        .map(parse_trusted_public_key)
+        .transpose()?;
 
     let route_name = broadcast_name.unwrap_or_else(|| {
         file.file_stem()
@@ -30,7 +44,8 @@ pub(crate) async fn replay_impl(options: ReplayOptions) -> anyhow::Result<()> {
             .to_owned()
     });
 
-    let container = read_container(&file)?;
+    // Verification happens before creating or announcing the replay broadcast.
+    let container = read_container(&file, verify, trusted_key)?;
     let origin = moq_tokio::origin::spawn();
     let url = url::Url::parse(&relay_url)?;
     let client = moq_tokio::connect::Config::default().init(Default::default())?;
@@ -140,13 +155,13 @@ pub(crate) async fn replay_impl(options: ReplayOptions) -> anyhow::Result<()> {
                     return Err(anyhow!("frame length does not match index"));
                 }
 
-                if frame_timestamp_us != timestamp_us {
-                    return Err(anyhow!("frame timestamp does not match index"));
-                }
-
                 let mut payload =
                     vec![0; usize::try_from(payload_len).context("frame too large")?];
                 input.read_exact(&mut payload)?;
+
+                if frame_timestamp_us != timestamp_us {
+                    return Err(anyhow!("frame timestamp does not match index"));
+                }
 
                 let elapsed_us = timestamp_us
                     .checked_sub(track_start_us)
@@ -210,3 +225,26 @@ pub(crate) async fn replay_impl(options: ReplayOptions) -> anyhow::Result<()> {
     broadcast.close();
     Ok(())
 }
+
+fn parse_trusted_public_key(
+    encoded: &str,
+) -> anyhow::Result<(SignatureAlgorithm, Vec<u8>)> {
+    let decoded = hex::decode(encoded).context("decoding --public-key hex")?;
+
+    let algorithm = match decoded.len() {
+        32 => SignatureAlgorithm::Ed25519,
+        1_312 => SignatureAlgorithm::MlDsa44,
+        1_952 => SignatureAlgorithm::MlDsa65,
+        2_592 => SignatureAlgorithm::MlDsa87,
+        length => {
+            return Err(anyhow!(
+                "unsupported public-key length: {length} bytes"
+            ));
+        }
+    };
+
+    // Also centralizes the algorithm-specific length validation.
+    let key = decode_public_key(algorithm, encoded)?;
+    Ok((algorithm, key))
+}
+
