@@ -1,10 +1,8 @@
-import { checkRange, type RandomAccessReader } from "./io.js";
 import {
 	CONTAINER_VERSION,
 	INTEGRITY_MAGIC,
 	merkleRoot,
 	type IntegrityManifest,
-	type SectionDescriptor as IntegritySectionDescriptor,
 	type SignatureAlgorithm,
 	type SignatureManifest,
 	hashRange,
