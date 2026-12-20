@@ -6,7 +6,6 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
-    path::Path,
 };
 
 use crate::format::{INTEGRITY_DOMAIN, LEAF_DOMAIN, NODE_DOMAIN, VERSION};
@@ -69,7 +68,6 @@ pub(crate) struct IntegrityManifest {
 }
 
 pub(crate) struct SigningIdentity {
-    pub(crate) algorithm: SignatureAlgorithm,
     pub(crate) public_key: Vec<u8>,
     private_key: PrivateKey,
 }
@@ -153,7 +151,6 @@ pub(crate) fn derive_signing_identity(
     }
 
     Ok(SigningIdentity {
-        algorithm,
         public_key,
         private_key,
     })
@@ -315,13 +312,4 @@ pub(crate) fn merkle_root(sections: &[SectionHash]) -> Result<[u8; 32]> {
     }
 
     Ok(level[0])
-}
-
-pub(crate) fn hash_path_range(
-    path: &Path,
-    name: impl Into<String>,
-    offset: u64,
-    length: u64,
-) -> Result<SectionHash> {
-    hash_file_range(&mut File::open(path)?, name, offset, length)
 }
