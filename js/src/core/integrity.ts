@@ -1,4 +1,5 @@
 import type { RandomAccessReader } from "./io.js";
+import * as ed25519 from "@noble/ed25519";
 
 export const INTEGRITY_MAGIC = new TextEncoder().encode("MOQHASH");
 export const INTEGRITY_DOMAIN = new TextEncoder().encode("MOQFILE-INTEGRITY-V3");
@@ -54,9 +55,32 @@ type MlDsaSubtleCrypto = SubtleCrypto & {
 		extractable: boolean,
 		keyUsages: KeyUsage[],
 	): Promise<CryptoKey>;
+	getPublicKey(key: CryptoKey, keyUsages: KeyUsage[]): Promise<CryptoKey>;
+	exportKey(format: "raw-public", key: CryptoKey): Promise<ArrayBuffer>;
 };
 
-function checkedRange(offset: number, length: number): void {
+function subtleCrypto(): SubtleCrypto {
+	if (!globalThis.crypto?.subtle) {
+		throw new Error("Web Crypto API is unavailable");
+	}
+	return globalThis.crypto.subtle;
+}
+
+function cryptoBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+	return Uint8Array.from(bytes);
+}
+
+function concat(...parts: Uint8Array[]): Uint8Array {
+	const result = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+	let offset = 0;
+	for (const part of parts) {
+		result.set(part, offset);
+		offset += part.length;
+	}
+	return result;
+}
+
+function checkRange(offset: number, length: number): void {
 	if (
 		!Number.isSafeInteger(offset) ||
 		!Number.isSafeInteger(length) ||
@@ -68,48 +92,24 @@ function checkedRange(offset: number, length: number): void {
 	}
 }
 
-function cryptoBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
-	return Uint8Array.from(bytes);
-}
-
-function subtleCrypto(): SubtleCrypto {
-	if (!globalThis.crypto?.subtle) {
-		throw new Error("Web Crypto API is unavailable");
-	}
-	return globalThis.crypto.subtle;
-}
-
-function toHex(bytes: Uint8Array): string {
-	let result = "";
-	for (const byte of bytes) result += byte.toString(16).padStart(2, "0");
+function encodeU64(value: number): Uint8Array {
+	checkRange(value, 0);
+	const result = new Uint8Array(8);
+	new DataView(result.buffer).setBigUint64(0, BigInt(value), false);
 	return result;
 }
 
-function fromHex(value: string, label: string): Uint8Array {
+export function toHex(bytes: Uint8Array): string {
+	return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export function fromHex(value: string, label: string): Uint8Array {
 	if (value.length % 2 !== 0 || !/^[0-9a-f]*$/.test(value)) {
 		throw new Error(`${label} must be lowercase hexadecimal`);
 	}
 	const result = new Uint8Array(value.length / 2);
 	for (let i = 0; i < result.length; i++) {
 		result[i] = Number.parseInt(value.slice(i * 2, i * 2 + 2), 16);
-	}
-	return result;
-}
-
-function encodeU64(value: number): Uint8Array {
-	checkedRange(value, 0);
-	const bytes = new Uint8Array(8);
-	new DataView(bytes.buffer).setBigUint64(0, BigInt(value), false);
-	return bytes;
-}
-
-function concat(...parts: Uint8Array[]): Uint8Array {
-	const length = parts.reduce((sum, part) => sum + part.length, 0);
-	const result = new Uint8Array(length);
-	let offset = 0;
-	for (const part of parts) {
-		result.set(part, offset);
-		offset += part.length;
 	}
 	return result;
 }
@@ -126,14 +126,39 @@ export async function hashRange(
 	offset: number,
 	length: number,
 ): Promise<SectionHash> {
-	checkedRange(offset, length);
-	const data = await reader.read(offset, length);
-	if (data.byteLength !== length) throw new Error("truncated integrity section");
+	checkRange(offset, length);
+	const bytes = await reader.read(offset, length);
+	if (bytes.byteLength !== length) {
+		throw new Error("truncated integrity section");
+	}
 
 	const hash = await sha256(
-		concat(LEAF_DOMAIN, encodeU64(offset), encodeU64(length), data),
+		concat(LEAF_DOMAIN, encodeU64(offset), encodeU64(length), bytes),
 	);
 	return { name, offset, length, hash: toHex(hash) };
+}
+
+export async function hashBytes(
+	name: string,
+	offset: number,
+	bytes: Uint8Array,
+): Promise<SectionHash> {
+	checkRange(offset, bytes.byteLength);
+	const copy = bytes.slice();
+	return hashRange(
+		{
+			size: async () => offset + copy.byteLength,
+			read: async (readOffset, length) => {
+				if (readOffset !== offset || length !== copy.byteLength) {
+					throw new RangeError("unexpected in-memory hash range");
+				}
+				return copy;
+			},
+		},
+		name,
+		offset,
+		copy.byteLength,
+	);
 }
 
 export async function merkleRoot(
@@ -145,20 +170,20 @@ export async function merkleRoot(
 
 	const ordered = [...sections].sort((a, b) => a.offset - b.offset);
 	for (let i = 0; i < ordered.length; i++) {
-		const section = ordered[i]!;
-		checkedRange(section.offset, section.length);
+		const current = ordered[i]!;
+		checkRange(current.offset, current.length);
 		if (i > 0) {
 			const previous = ordered[i - 1]!;
-			if (previous.offset + previous.length > section.offset) {
+			if (previous.offset + previous.length > current.offset) {
 				throw new Error("integrity section ranges overlap");
 			}
 		}
 	}
 
 	let level = ordered.map((section) => {
-		const bytes = fromHex(section.hash, "section hash");
-		if (bytes.length !== 32) throw new Error("section hash must be 32 bytes");
-		return bytes;
+		const hash = fromHex(section.hash, "section hash");
+		if (hash.length !== 32) throw new Error("section hash must be 32 bytes");
+		return hash;
 	});
 
 	while (level.length > 1) {
@@ -180,70 +205,105 @@ export function signingMessage(root: Uint8Array): Uint8Array {
 	return concat(INTEGRITY_DOMAIN, version, root);
 }
 
-export async function verifySignature(
-	manifest: SignatureManifest,
-	root: Uint8Array,
-): Promise<boolean> {
-	const algorithm = manifest.algorithm;
-	const publicKey = fromHex(manifest.public_key, "public key");
-	const signature = fromHex(manifest.signature, "signature");
-
-	if (algorithm === "ed25519") {
-		if (publicKey.length !== 32) {
-			throw new Error("Ed25519 public key must be exactly 32 bytes");
-		}
-		const key = await subtleCrypto().importKey(
-			"raw",
-			cryptoBytes(publicKey),
-			{ name: "Ed25519" },
-			false,
-			["verify"],
-		);
-		return subtleCrypto().verify(
-			{ name: "Ed25519" },
-			key,
-			cryptoBytes(signature),
-			cryptoBytes(signingMessage(root)),
-		);
+function ed25519Pkcs8(keyBytes: Uint8Array): Uint8Array {
+	if (keyBytes.length !== 32) {
+		throw new Error("Ed25519 private key must be exactly 32 bytes");
 	}
-
-	const algorithmName = ML_DSA_NAME[algorithm];
-	if (!algorithmName) throw new Error("unsupported signature algorithm");
-
-	const subtle = subtleCrypto() as MlDsaSubtleCrypto;
-	const key = await subtle.importKey(
-		"raw-public",
-		cryptoBytes(publicKey),
-		{ name: algorithmName },
-		false,
-		["verify"],
-	);
-	return subtle.verify(
-		{ name: algorithmName },
-		key,
-		cryptoBytes(signature),
-		cryptoBytes(signingMessage(root)),
+	// RFC 8410 PKCS#8 wrapper around the 32-byte Ed25519 private-key value.
+	return concat(
+		Uint8Array.from([
+			0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06,
+			0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
+		]),
+		keyBytes,
 	);
 }
 
-export async function importMlDsaPrivateKey(
+async function mlDsaPrivateKey(
 	algorithm: SignatureAlgorithm,
-	seed: Uint8Array,
+	keyBytes: Uint8Array,
 ): Promise<CryptoKey> {
-	const algorithmName = ML_DSA_NAME[algorithm];
-	if (!algorithmName) throw new Error("algorithm is not an ML-DSA variant");
-	if (seed.length !== 32) {
-		throw new Error(`${algorithmName} private key seed must be exactly 32 bytes`);
+	const name = ML_DSA_NAME[algorithm];
+	if (!name) throw new Error("algorithm is not an ML-DSA variant");
+	if (keyBytes.length !== 32) {
+		throw new Error(`${name} private-key bytes must be exactly 32 bytes`);
 	}
-
-	const subtle = subtleCrypto() as MlDsaSubtleCrypto;
-	return subtle.importKey(
+	return (subtleCrypto() as MlDsaSubtleCrypto).importKey(
 		"raw-seed",
-		cryptoBytes(seed),
-		{ name: algorithmName },
+		cryptoBytes(keyBytes),
+		{ name },
 		false,
 		["sign"],
 	);
 }
 
-export { fromHex, toHex };
+async function mlDsaPublicKey(privateKey: CryptoKey): Promise<Uint8Array> {
+	const subtle = subtleCrypto() as MlDsaSubtleCrypto;
+	const publicKey = await subtle.getPublicKey(privateKey, ["verify"]);
+	return new Uint8Array(await subtle.exportKey("raw-public", publicKey));
+}
+
+export async function signRoot(
+	algorithm: SignatureAlgorithm,
+	keyBytes: Uint8Array,
+	root: Uint8Array,
+): Promise<SignatureManifest> {
+	const message = signingMessage(root);
+	let publicKey: Uint8Array;
+	let signature: Uint8Array;
+
+	if (algorithm === "ed25519") {
+		if (keyBytes.length !== 32) {
+			throw new Error("Ed25519 private key must be exactly 32 bytes");
+		}
+		publicKey = await ed25519.getPublicKeyAsync(keyBytes);
+		signature = await ed25519.signAsync(message, keyBytes);
+	} else {
+		const name = ML_DSA_NAME[algorithm];
+		if (!name) throw new Error("unsupported signature algorithm");
+		const privateKey = await mlDsaPrivateKey(algorithm, keyBytes);
+		publicKey = await mlDsaPublicKey(privateKey);
+		signature = new Uint8Array(
+			await subtleCrypto().sign({ name }, privateKey, cryptoBytes(message)),
+		);
+	}
+
+	return {
+		algorithm,
+		public_key: toHex(publicKey),
+		signature: toHex(signature),
+	};
+}
+
+export async function verifySignature(
+	manifest: SignatureManifest,
+	root: Uint8Array,
+): Promise<boolean> {
+	const publicKey = fromHex(manifest.public_key, "public key");
+	const signature = fromHex(manifest.signature, "signature");
+	const message = signingMessage(root);
+
+	if (manifest.algorithm === "ed25519") {
+		if (publicKey.length !== 32) {
+			throw new Error("Ed25519 public key must be exactly 32 bytes");
+		}
+		return ed25519.verifyAsync(signature, message, publicKey);
+	}
+
+	const name = ML_DSA_NAME[manifest.algorithm];
+	if (!name) throw new Error("unsupported signature algorithm");
+
+	const key = await (subtleCrypto() as MlDsaSubtleCrypto).importKey(
+		"raw-public",
+		cryptoBytes(publicKey),
+		{ name },
+		false,
+		["verify"],
+	);
+	return subtleCrypto().verify(
+		{ name },
+		key,
+		cryptoBytes(signature),
+		cryptoBytes(message),
+	);
+}
