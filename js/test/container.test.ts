@@ -17,6 +17,7 @@ import {
 	type Metadata,
 } from "../src/core/container.js";
 import { hashRange, merkleRoot } from "../src/core/integrity.js";
+import { Uint8ArrayReader } from "../src/core/io.js";
 import { NodeFileReader } from "../src/node/io.js";
 import {
 	catalogTrackNames,
@@ -26,7 +27,9 @@ import {
 } from "../src/core/tracks.js";
 
 function concat(parts: readonly Uint8Array[]): Uint8Array {
-	const result = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
+	const result = new Uint8Array(
+		parts.reduce((length, part) => length + part.length, 0),
+	);
 	let offset = 0;
 	for (const part of parts) {
 		result.set(part, offset);
@@ -39,20 +42,29 @@ function toHex(bytes: Uint8Array): string {
 	return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-async function makeUnsignedManifest(
+async function makeUnsignedTrailer(
 	header: Uint8Array,
 	data: Uint8Array,
+	sections: Array<{ name: string; offset: number; length: number }>,
 ): Promise<Uint8Array> {
-	const content = concat([header, data]);
-	const reader = new (await import("../src/core/io.js")).Uint8ArrayReader(content);
-	const sections = [
+	const reader = new Uint8ArrayReader(concat([header, data]));
+	const hashedSections = [
 		await hashRange(reader, "header-metadata", 0, header.byteLength),
-		await hashRange(reader, "catalog", header.byteLength, data.byteLength),
+		...await Promise.all(
+			sections.map((section) =>
+				hashRange(
+					reader,
+					section.name,
+					header.byteLength + section.offset,
+					section.length,
+				),
+			),
+		),
 	];
-	const root = await merkleRoot(sections);
+	const root = await merkleRoot(hashedSections);
 
 	return encodeContainerTrailer({
-		sections,
+		sections: hashedSections,
 		merkle_root: toHex(root),
 	});
 }
@@ -147,7 +159,19 @@ test("container round-trips catalog and indexed track frames", async () => {
 
 		const header = encodeContainerHeader(metadata);
 		const data = concat([catalogFrame, trackIndex, trackFrame]);
-		const trailer = await makeUnsignedManifest(header, data);
+		const trailer = await makeUnsignedTrailer(header, data, [
+			{ name: "catalog", offset: 0, length: catalogFrame.byteLength },
+			{
+				name: "video:index",
+				offset: catalogFrame.byteLength,
+				length: trackIndex.byteLength,
+			},
+			{
+				name: "video:frames",
+				offset: catalogFrame.byteLength + trackIndex.byteLength,
+				length: trackFrame.byteLength,
+			},
+		]);
 
 		await writeFile(
 			outputPath,
