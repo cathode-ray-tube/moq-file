@@ -136,27 +136,46 @@ mod tests {
         Ok(())
     }
 
-    fn read_manifest(path: &Path) -> Result<IntegrityManifest> {
-        let mut file = File::open(path)?;
-        let file_len = file.metadata()?.len();
+   fn read_manifest(path: &Path) -> Result<IntegrityManifest> {
+    let mut file = File::open(path)?;
+    let file_len = file.metadata()?.len();
 
-        file.seek(SeekFrom::End(-8))?;
-        let mut length_bytes = [0_u8; 8];
-        file.read_exact(&mut length_bytes)?;
-        let manifest_len = u64::from_be_bytes(length_bytes);
-
-        // Trailer layout is marker (7 bytes), manifest length (8 bytes),
-        // followed by the manifest. The length field is immediately before it.
-        let manifest_start = file_len
-            .checked_sub(manifest_len)
-            .ok_or_else(|| anyhow::anyhow!("manifest length exceeds file size"))?;
-        file.seek(SeekFrom::Start(manifest_start))?;
-
-        let capacity = usize::try_from(manifest_len)?;
-        let mut bytes = vec![0; capacity];
-        file.read_exact(&mut bytes)?;
-        Ok(serde_json::from_slice(&bytes)?)
+    if file_len < 15 {
+        anyhow::bail!("file is too short to contain an integrity trailer");
     }
+
+    // Find the trailer marker, then read the 8-byte manifest length
+    // immediately after its 7 bytes.
+    let mut file_bytes = Vec::new();
+    file.read_to_end(&mut file_bytes)?;
+
+    let marker_offset = file_bytes
+        .windows(INTEGRITY_MAGIC.len())
+        .rposition(|window| window == INTEGRITY_MAGIC)
+        .ok_or_else(|| anyhow::anyhow!("trailer marker not found"))?;
+
+    let length_offset = marker_offset + INTEGRITY_MAGIC.len();
+    let length_end = length_offset + 8;
+    let length_bytes: [u8; 8] = file_bytes
+        .get(length_offset..length_end)
+        .ok_or_else(|| anyhow::anyhow!("truncated manifest length"))?
+        .try_into()?;
+
+    let manifest_len = u64::from_be_bytes(length_bytes);
+    let manifest_start = u64::try_from(length_end)?;
+    let manifest_end = manifest_start
+        .checked_add(manifest_len)
+        .ok_or_else(|| anyhow::anyhow!("manifest length overflow"))?;
+
+    if manifest_end != file_len {
+        anyhow::bail!("manifest length does not match file size");
+    }
+
+    let start = usize::try_from(manifest_start)?;
+    let end = usize::try_from(manifest_end)?;
+    Ok(serde_json::from_slice(&file_bytes[start..end])?)
+}
+
 
     #[test]
     fn safe_component_is_hex_encoded() {
