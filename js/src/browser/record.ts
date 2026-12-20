@@ -8,17 +8,14 @@ import {
 	type Metadata,
 	type SectionDescriptor,
 } from "../core/container.js";
-async function readExact(
-	reader: RandomAccessReader,
-	offset: number,
-	length: number,
-): Promise<Uint8Array> {
-	const bytes = await reader.read(offset, length);
-	if (bytes.byteLength !== length) {
-		throw new Error("truncated container");
-	}
-	return bytes;
-};
+import {
+	CONTAINER_VERSION,
+	hashBytes,
+	merkleRoot,
+	signRoot,
+	type IntegrityManifest,
+	type SignatureAlgorithm,
+} from "../core/integrity.js";
 import { catalogTrackNames, selected } from "../core/tracks.js";
 import {
 	BlobSink,
@@ -389,7 +386,13 @@ export async function recordToFile(
 
 	try {
 		const sink = await FileSink.create(options.fileHandle);
-		await finalizeContainer(sections, sink);
+		const seed = await getSigningSeed(options);
+const signing =
+	options.algorithm && seed
+		? { algorithm: options.algorithm, seed }
+		: undefined;
+
+await finalizeContainer(sections, sink, signing);
 	} finally {
 		await sections.tempDirectory.remove();
 	}
@@ -402,7 +405,13 @@ export async function recordToBlob(
 
 	try {
 		const sink = new BlobSink();
-		await finalizeContainer(sections, sink);
+		const seed = await getSigningSeed(options);
+const signing =
+	options.algorithm && seed
+		? { algorithm: options.algorithm, seed }
+		: undefined;
+
+await finalizeContainer(sections, sink, signing);
 		return sink.toBlob();
 	} finally {
 		await sections.tempDirectory.remove();
