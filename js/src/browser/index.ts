@@ -1,4 +1,21 @@
 export {
+	CONTAINER_VERSION,
+	INTEGRITY_MAGIC,
+	INTEGRITY_DOMAIN,
+	LEAF_DOMAIN,
+	NODE_DOMAIN,
+	hashBytes,
+	hashRange,
+	merkleRoot,
+	signRoot,
+	verifySignature,
+	type IntegrityManifest,
+	type SectionHash,
+	type SignatureAlgorithm,
+	type SignatureManifest,
+} from "../core/integrity.js";
+
+export {
 	readContainer,
 	loadEntries,
 	readFramePayload,
