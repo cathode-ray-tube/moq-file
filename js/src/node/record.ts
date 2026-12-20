@@ -45,7 +45,7 @@ async function writeSingleFrame(
 		await sink.write(encodeFrame(timestamp, payload));
 		await sink.close();
 	} catch (error) {
-		await sink.abort?.();
+		await sink.abort();
 		throw error;
 	}
 }
@@ -138,6 +138,7 @@ async function finalizeContainer(
 			await copyFileIntoSink(section.path, sink);
 		}
 
+		// Hash the same header and ordered section bytes that were written.
 		const hashes = [await hashBytes("header-metadata", 0, header)];
 		let absoluteOffset = header.byteLength;
 
@@ -158,7 +159,7 @@ async function finalizeContainer(
 		await sink.write(encodeContainerTrailer(manifest));
 		await sink.close();
 	} catch (error) {
-		await sink.abort?.();
+		await sink.abort();
 		throw error;
 	}
 }
