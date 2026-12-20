@@ -41,7 +41,8 @@
     "prepublishOnly": "npm run check && npm test && npm run build"
   },
   "dependencies": {
-    "@moq/net": "latest"
+    "@moq/net": "latest",
+    "@noble/ed25519": "latest"
   },
   "devDependencies": {
     "@types/node": "latest",
