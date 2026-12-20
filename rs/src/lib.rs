@@ -75,7 +75,7 @@ mod tests {
     };
 
     struct Fixture {
-        dir: tempfile::TempDir,
+        _dir: tempfile::TempDir,
         output: PathBuf,
         catalog_payload: Vec<u8>,
         encoded_frame: Vec<u8>,
@@ -116,7 +116,7 @@ mod tests {
         )?;
 
         Ok(Fixture {
-            dir,
+            _dir: dir,
             output,
             catalog_payload,
             encoded_frame,
