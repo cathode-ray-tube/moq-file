@@ -430,9 +430,3 @@ async fn record_track(
     index.flush().context("flushing index file")?;
     Ok(())
 }
-
-
-    frames.flush().context("flushing frames file")?;
-    index.flush().context("flushing index file")?;
-    Ok(())
-}
