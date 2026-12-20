@@ -241,7 +241,7 @@ mod tests {
         let manifest = read_manifest(&fixture.output)?;
 
         assert!(!manifest.sections.is_empty());
-        assert_eq!(manifest.signature, None);
+        assert!(manifest.signature.is_none());
         assert_eq!(manifest.merkle_root.len(), 64);
         Ok(())
     }
