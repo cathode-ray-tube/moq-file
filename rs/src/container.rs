@@ -12,8 +12,8 @@ use crate::{
         INDEX_ENTRY_SIZE, INTEGRITY_MAGIC, MAGIC, VERSION,
     },
     integrity::{
-        decode_public_key, derive_signing_identity, hash_file_range, merkle_root, parse_seed,
-        sign, signing_message, verify_signature, IntegrityManifest, SectionHash,
+        decode_public_key, derive_signing_identity, hash_file_range, merkle_root,
+        sign, signing_message, verify_signature, IntegrityManifest,
         SignatureAlgorithm, SignatureManifest,
     },
 };
