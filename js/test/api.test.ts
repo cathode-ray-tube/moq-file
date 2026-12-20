@@ -8,6 +8,7 @@ import {
 	decodeU32,
 	decodeU64,
 	encodeContainerHeader,
+	encodeContainerTrailer,
 	encodeFrame,
 	encodeIndexEntry,
 	encodeU32,
@@ -17,10 +18,42 @@ import {
 	readFramePayload,
 	type Metadata,
 } from "../src/core/container.js";
+import { hashRange, merkleRoot } from "../src/core/integrity.js";
 import { Uint8ArrayReader } from "../src/core/io.js";
 import { catalogTrackNames, formatDuration } from "../src/core/tracks.js";
 import { BlobReader, BlobSink } from "../src/browser/io.js";
 import { NodeFileReader, NodeFileSink } from "../src/node/io.js";
+
+function concat(parts: readonly Uint8Array[]): Uint8Array {
+	const result = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
+	let offset = 0;
+	for (const part of parts) {
+		result.set(part, offset);
+		offset += part.length;
+	}
+	return result;
+}
+
+function toHex(bytes: Uint8Array): string {
+	return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function makeUnsignedTrailer(
+	header: Uint8Array,
+	data: Uint8Array,
+): Promise<Uint8Array> {
+	const reader = new Uint8ArrayReader(concat([header, data]));
+	const sections = [
+		await hashRange(reader, "header-metadata", 0, header.byteLength),
+		await hashRange(reader, "catalog", header.byteLength, data.byteLength),
+	];
+	const root = await merkleRoot(sections);
+
+	return encodeContainerTrailer({
+		sections,
+		merkle_root: toHex(root),
+	});
+}
 
 test("integer encoders use big-endian bytes and validate ranges", () => {
 	assert.deepEqual([...encodeU32(0x12345678)], [0x12, 0x34, 0x56, 0x78]);
@@ -42,25 +75,29 @@ test("integer encoders use big-endian bytes and validate ranges", () => {
 	assert.throws(() => decodeU64(new Uint8Array(7)), RangeError);
 });
 
-test("readContainer reads v2 metadata and rejects invalid metadata", async () => {
+test("readContainer reads v3 metadata and rejects invalid metadata", async () => {
 	const metadata: Metadata = {
-		container_version: 2,
+		container_version: 3,
 		catalog_format: "hang-catalog-frames",
 		catalog: { name: "catalog", offset: 0, length: 0 },
 		tracks: [],
 	};
 	const header = encodeContainerHeader(metadata);
-	const container = await readContainer(new Uint8ArrayReader(header));
+	const data = new Uint8Array();
+	const trailer = await makeUnsignedTrailer(header, data);
+	const containerBytes = concat([header, data, trailer]);
+	const container = await readContainer(new Uint8ArrayReader(containerBytes));
 
 	assert.deepEqual(container.metadata, metadata);
 	assert.equal(container.dataOffset, header.byteLength);
+	assert.equal(container.manifest.signature, undefined);
 
 	const invalidMetadata = new TextEncoder().encode(
-		'{"container_version":1,"catalog":{},"tracks":[]}',
+		'{"container_version":2,"catalog":{},"tracks":[]}',
 	);
 	const invalidHeader = new Uint8Array([
 		...new TextEncoder().encode("MOQFILE"),
-		...encodeU32(2),
+		...encodeU32(3),
 		...encodeU64(invalidMetadata.byteLength),
 		...invalidMetadata,
 	]);
