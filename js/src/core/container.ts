@@ -203,6 +203,18 @@ function parseJson<T>(bytes: Uint8Array, label: string): T {
 	}
 }
 
+async function readExact(
+	reader: RandomAccessReader,
+	offset: number,
+	length: number,
+): Promise<Uint8Array> {
+	const bytes = await reader.read(offset, length);
+	if (bytes.byteLength !== length) {
+		throw new Error("truncated container");
+	}
+	return bytes;
+}
+
 export async function readContainer(
 	reader: RandomAccessReader,
 	options: ReplayOptions = {},
@@ -215,7 +227,7 @@ export async function readContainer(
 	const fileSize = await reader.size();
 	if (fileSize < HEADER_SIZE) throw new Error("truncated MOQFILE header");
 
-	const header = await reader.read(0, HEADER_SIZE);
+	const header = await readExact(reader, 0, HEADER_SIZE);
 	for (let i = 0; i < MAGIC.length; i++) {
 		if (header[i] !== MAGIC[i]) throw new Error("not a MOQFILE container");
 	}
@@ -229,7 +241,7 @@ export async function readContainer(
 	}
 	const dataOffset = HEADER_SIZE + metadataLength;
 	const metadata = parseJson<Metadata>(
-		await reader.read(HEADER_SIZE, metadataLength),
+		await readExact(reader, HEADER_SIZE, metadataLength),
 		"container metadata",
 	);
 	if (metadata.container_version !== CONTAINER_VERSION) {
@@ -242,7 +254,7 @@ export async function readContainer(
 		throw new Error("missing integrity trailer");
 	}
 
-	const trailerHeader = await reader.read(trailerOffset, TRAILER_HEADER_SIZE);
+	const trailerHeader = await readExact(reader, trailerOffset, TRAILER_HEADER_SIZE);
 	for (let i = 0; i < INTEGRITY_MAGIC.length; i++) {
 		if (trailerHeader[i] !== INTEGRITY_MAGIC[i]) {
 			throw new Error("invalid integrity trailer marker");
@@ -255,7 +267,7 @@ export async function readContainer(
 	}
 
 	const manifest = parseJson<IntegrityManifest>(
-		await reader.read(manifestOffset, manifestLength),
+		await readExact(reader, manifestOffset, manifestLength),
 		"integrity manifest",
 	);
 	validateManifest(manifest, metadata, dataOffset);
