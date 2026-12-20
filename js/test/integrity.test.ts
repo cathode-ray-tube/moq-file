@@ -6,12 +6,14 @@ import {
 	encodeContainerTrailer,
 	readContainer,
 	type Metadata,
-} from "./container.js";
-import { Uint8ArrayReader } from "./io.js";
-import { hashRange, merkleRoot } from "./integrity.js";
+} from "../src/core/container.js";
+import { hashRange, merkleRoot } from "../src/core/integrity.js";
+import { Uint8ArrayReader } from "../src/core/io.js";
 
 function concat(parts: readonly Uint8Array[]): Uint8Array {
-	const result = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
+	const result = new Uint8Array(
+		parts.reduce((length, part) => length + part.length, 0),
+	);
 	let offset = 0;
 	for (const part of parts) {
 		result.set(part, offset);
@@ -82,7 +84,9 @@ test("readContainer rejects modified header metadata", async () => {
 	const { bytes, header } = await makeContainer();
 	const marker = new TextEncoder().encode("hang-catalog-frames");
 	const headerOffset = header.findIndex((byte, index) =>
-		marker.every((value, markerIndex) => header[index + markerIndex] === value),
+		marker.every(
+			(value, markerIndex) => header[index + markerIndex] === value,
+		),
 	);
 
 	assert.notEqual(headerOffset, -1);
@@ -135,3 +139,4 @@ test("readContainer rejects a public key when verification is disabled", async (
 		/cannot supply a public key when verification is disabled/,
 	);
 });
+
