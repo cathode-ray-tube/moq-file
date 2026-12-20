@@ -1,8 +1,9 @@
-import * as Moq from "@moq/net";
-import { formatDuration, selected } from "../core/tracks.js";
-import { readContainer, loadEntries, readFramePayload } from "../core/container.js";
-import { BlobReader } from "./io.js";
-import { timestampFromMicros } from "./moq.js";
+import {
+	readContainer,
+	loadEntries,
+	readFramePayload,
+	type ReplayOptions,
+} from "../core/container.js";
 
 export type BrowserReplayOptions = {
 	relayUrl: string;
@@ -10,6 +11,8 @@ export type BrowserReplayOptions = {
 	broadcastName: string;
 	include?: string[];
 	exclude?: string[];
+	verify?: boolean;
+	publicKey?: ReplayOptions["publicKey"];
 };
 
 export async function replayBlob(options: BrowserReplayOptions): Promise<void> {
@@ -19,7 +22,10 @@ export async function replayBlob(options: BrowserReplayOptions): Promise<void> {
 	let route: any;
 
 	try {
-		const container = await readContainer(reader);
+		const container = await readContainer(reader, {
+	verify: options.verify,
+	publicKey: options.publicKey,
+});
 
 		connection = await Moq.Connection.connect({
 			url: new URL(options.relayUrl),
