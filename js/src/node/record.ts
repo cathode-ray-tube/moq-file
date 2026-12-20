@@ -1,5 +1,5 @@
 import * as Moq from "@moq/net";
-import { mkdir, mkdtemp, open, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import {
 	encodeContainerHeader,
@@ -9,6 +9,12 @@ import {
 	type Metadata,
 	type SectionDescriptor,
 } from "../core/container.js";
+import {
+	CONTAINER_VERSION,
+	hashBytes,
+	merkleRoot,
+	type IntegrityManifest,
+} from "../core/integrity.js";
 import { catalogTrackNames, safeComponent, selected } from "../core/tracks.js";
 import { NodeFileSink } from "./io.js";
 import { readTrack, timestampMicros } from "./moq.js";
@@ -115,7 +121,7 @@ async function finalizeContainer(
 	});
 
 	const metadata: Metadata = {
-		container_version: 2,
+		container_version: CONTAINER_VERSION,
 		catalog_format: "hang-catalog-frames",
 		catalog,
 		tracks: trackMetadata,
@@ -125,13 +131,31 @@ async function finalizeContainer(
 	const sink = await NodeFileSink.create(outputPath);
 
 	try {
-		await sink.write(encodeContainerHeader(metadata));
+		const header = encodeContainerHeader(metadata);
+		await sink.write(header);
 
 		for (const section of sections) {
 			await copyFileIntoSink(section.path, sink);
 		}
 
-		await sink.write(encodeContainerTrailer());
+		const hashes = [await hashBytes("header-metadata", 0, header)];
+		let absoluteOffset = header.byteLength;
+
+		for (const section of sections) {
+			const bytes = new Uint8Array(await readFile(section.path));
+			hashes.push(await hashBytes(section.name, absoluteOffset, bytes));
+			absoluteOffset += bytes.byteLength;
+		}
+
+		const root = await merkleRoot(hashes);
+		const manifest: IntegrityManifest = {
+			sections: hashes,
+			merkle_root: Array.from(root, (byte) =>
+				byte.toString(16).padStart(2, "0"),
+			).join(""),
+		};
+
+		await sink.write(encodeContainerTrailer(manifest));
 		await sink.close();
 	} catch (error) {
 		await sink.abort?.();
@@ -267,8 +291,7 @@ export async function record(options: RecordOptions): Promise<void> {
 		console.log("Recording. Abort the supplied signal to stop.");
 		await waitForAbort(options.signal);
 
-		// Readers stop between groups after abort. Wait for them to finish
-		// draining any group they already received before closing the request.
+		// Wait for readers to finish any group they already received.
 		await Promise.all(tasks);
 		broadcastRequest.close();
 
