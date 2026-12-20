@@ -1,7 +1,7 @@
 use anyhow::{anyhow, Context, Result};
 use std::{
     collections::HashMap,
-    fs::{self, File},
+    fs::{self, File, OpenOptions},
     io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
@@ -12,9 +12,9 @@ use crate::{
         INDEX_ENTRY_SIZE, INTEGRITY_MAGIC, MAGIC, VERSION,
     },
     integrity::{
-        decode_public_key, derive_signing_identity, hash_file_range, merkle_root,
-        sign, signing_message, verify_signature, IntegrityManifest,
-        SignatureAlgorithm, SignatureManifest,
+        decode_public_key, derive_signing_identity, hash_file_range, merkle_root, sign,
+        signing_message, verify_signature, IntegrityManifest, SignatureAlgorithm,
+        SignatureManifest,
     },
 };
 
@@ -69,6 +69,7 @@ pub(crate) fn finalize(
         let end = offset
             .checked_add(length)
             .ok_or_else(|| anyhow!("container section size overflow"))?;
+
         if descriptors
             .insert(
                 section.name.clone(),
@@ -82,6 +83,7 @@ pub(crate) fn finalize(
         {
             return Err(anyhow!("duplicate container section name"));
         }
+
         offset = end;
     }
 
@@ -110,12 +112,21 @@ pub(crate) fn finalize(
         catalog,
         tracks: track_metadata,
     };
+
     let metadata_bytes = serde_json::to_vec(&metadata)?;
     let data_offset = FIXED_HEADER_LEN
         .checked_add(u64::try_from(metadata_bytes.len())?)
         .ok_or_else(|| anyhow!("metadata offset overflow"))?;
 
-    let mut output = BufWriter::new(File::create(output_path)?);
+    // The file must be readable because hash_file_range reads from this handle.
+    let output_file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(output_path)?;
+
+    let mut output = BufWriter::new(output_file);
     output.write_all(MAGIC)?;
     output.write_all(&VERSION.to_be_bytes())?;
     output.write_all(&u64::try_from(metadata_bytes.len())?.to_be_bytes())?;
@@ -125,6 +136,7 @@ pub(crate) fn finalize(
         std::io::copy(&mut BufReader::new(File::open(&section.path)?), &mut output)
             .with_context(|| format!("writing section `{}`", section.name))?;
     }
+
     output.flush()?;
 
     let mut file = output.into_inner().map_err(|e| e.into_error())?;
@@ -142,6 +154,7 @@ pub(crate) fn finalize(
         let absolute_offset = data_offset
             .checked_add(descriptor.offset)
             .ok_or_else(|| anyhow!("absolute section offset overflow"))?;
+
         hashes.push(hash_file_range(
             &mut file,
             section.name.clone(),
@@ -156,6 +169,7 @@ pub(crate) fn finalize(
     let signature = if let Some((algorithm, seed)) = signing {
         let identity = derive_signing_identity(algorithm, &seed)?;
         let message = signing_message(&root);
+
         Some(SignatureManifest {
             algorithm,
             public_key: hex::encode(&identity.public_key),
@@ -170,6 +184,7 @@ pub(crate) fn finalize(
         merkle_root: hex::encode(root),
         signature,
     };
+
     let manifest_bytes = serde_json::to_vec(&manifest)?;
 
     file.seek(SeekFrom::End(0))?;
@@ -191,7 +206,9 @@ pub(crate) fn read_container(
     trusted_key: Option<(SignatureAlgorithm, Vec<u8>)>,
 ) -> Result<Container> {
     if !verify && trusted_key.is_some() {
-        return Err(anyhow!("cannot supply a public key when verification is disabled"));
+        return Err(anyhow!(
+            "cannot supply a public key when verification is disabled"
+        ));
     }
 
     let mut file = File::open(path)?;
@@ -274,6 +291,7 @@ fn verify_manifest(
     trusted_key: Option<(SignatureAlgorithm, Vec<u8>)>,
 ) -> Result<()> {
     let mut actual = Vec::with_capacity(manifest.sections.len());
+
     for expected in &manifest.sections {
         let hash = hash_file_range(
             file,
@@ -281,9 +299,14 @@ fn verify_manifest(
             expected.offset,
             expected.length,
         )?;
+
         if hash.hash != expected.hash {
-            return Err(anyhow!("integrity hash mismatch for `{}`", expected.name));
+            return Err(anyhow!(
+                "integrity hash mismatch for `{}`",
+                expected.name
+            ));
         }
+
         actual.push(hash);
     }
 
@@ -294,17 +317,27 @@ fn verify_manifest(
     }
 
     match (&manifest.signature, trusted_key) {
-        (None, Some(_)) => return Err(anyhow!("trusted public key supplied for unsigned file")),
+        (None, Some(_)) => {
+            return Err(anyhow!("trusted public key supplied for unsigned file"));
+        }
         (None, None) => {}
         (Some(signature), trusted) => {
-            let embedded_key = decode_public_key(signature.algorithm, &signature.public_key)?;
+            let embedded_key =
+                decode_public_key(signature.algorithm, &signature.public_key)?;
+
             let key = if let Some((algorithm, supplied_key)) = trusted {
                 if algorithm != signature.algorithm {
-                    return Err(anyhow!("supplied public-key algorithm does not match manifest"));
+                    return Err(anyhow!(
+                        "supplied public-key algorithm does not match manifest"
+                    ));
                 }
+
                 if supplied_key != embedded_key {
-                    return Err(anyhow!("supplied public key does not match manifest key"));
+                    return Err(anyhow!(
+                        "supplied public key does not match manifest key"
+                    ));
                 }
+
                 supplied_key
             } else {
                 embedded_key
@@ -312,6 +345,7 @@ fn verify_manifest(
 
             let signature_bytes =
                 hex::decode(&signature.signature).context("decoding manifest signature")?;
+
             if !verify_signature(
                 signature.algorithm,
                 &key,
@@ -341,6 +375,7 @@ fn validate_descriptors(metadata: &Metadata, data_offset: u64) -> Result<u64> {
         if descriptor.offset != next {
             return Err(anyhow!("container sections are not contiguous"));
         }
+
         next = next
             .checked_add(descriptor.length)
             .ok_or_else(|| anyhow!("section range overflow"))?;
@@ -357,6 +392,7 @@ fn validate_manifest_ranges(
     data_offset: u64,
 ) -> Result<()> {
     let mut expected = vec![("header-metadata".to_owned(), 0, data_offset)];
+
     expected.push((
         metadata.catalog.name.clone(),
         data_offset
@@ -373,6 +409,7 @@ fn validate_manifest_ranges(
                 .ok_or_else(|| anyhow!("index absolute offset overflow"))?,
             track.index.length,
         ));
+
         expected.push((
             track.frames.name.clone(),
             data_offset
@@ -383,7 +420,9 @@ fn validate_manifest_ranges(
     }
 
     if expected.len() != manifest.sections.len() {
-        return Err(anyhow!("manifest section count does not match metadata"));
+        return Err(anyhow!(
+            "manifest section count does not match metadata"
+        ));
     }
 
     for (name, offset, length) in expected {
@@ -392,17 +431,23 @@ fn validate_manifest_ranges(
             .iter()
             .find(|section| section.name == name)
             .ok_or_else(|| anyhow!("manifest is missing section `{name}`"))?;
+
         if found.offset != offset || found.length != length {
             return Err(anyhow!("manifest range mismatch for `{name}`"));
         }
     }
+
     Ok(())
 }
 
-fn section_descriptor<'a>(metadata: &'a Metadata, name: &str) -> Result<&'a SectionDescriptor> {
+fn section_descriptor<'a>(
+    metadata: &'a Metadata,
+    name: &str,
+) -> Result<&'a SectionDescriptor> {
     if name == "catalog" {
         return Ok(&metadata.catalog);
     }
+
     for track in &metadata.tracks {
         if track.index.name == name {
             return Ok(&track.index);
@@ -411,6 +456,7 @@ fn section_descriptor<'a>(metadata: &'a Metadata, name: &str) -> Result<&'a Sect
             return Ok(&track.frames);
         }
     }
+
     Err(anyhow!("missing section descriptor `{name}`"))
 }
 
@@ -445,8 +491,10 @@ pub(crate) fn load_entries(
             if flag[0] > 1 {
                 return Err(anyhow!("invalid group-end flag"));
             }
+
             entries.push((timestamp, offset, encoded_len, flag[0] == 1));
         }
+
         Ok(entries)
     } else {
         file.seek(SeekFrom::Start(
@@ -465,14 +513,17 @@ pub(crate) fn load_entries(
             let encoded_len = 16_u64
                 .checked_add(payload_len)
                 .ok_or_else(|| anyhow!("catalog frame length overflow"))?;
+
             if encoded_len > remaining {
                 return Err(anyhow!("truncated catalog frame"));
             }
 
             entries.push((timestamp, offset, encoded_len, true));
+
             file.seek(SeekFrom::Current(
                 i64::try_from(payload_len).context("catalog frame too large")?,
             ))?;
+
             remaining -= encoded_len;
             offset = offset
                 .checked_add(encoded_len)
@@ -482,6 +533,7 @@ pub(crate) fn load_entries(
         if remaining != 0 {
             return Err(anyhow!("trailing bytes in catalog section"));
         }
+
         Ok(entries)
     }
 }
