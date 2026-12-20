@@ -8,6 +8,7 @@ import {
 	hashRange,
 	verifySignature,
 } from "./integrity.js";
+import { checkRange, type RandomAccessReader } from "./io.js";
 
 const MAGIC = new TextEncoder().encode("MOQFILE");
 const HEADER_SIZE = 19;
