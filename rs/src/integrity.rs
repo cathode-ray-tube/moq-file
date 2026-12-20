@@ -1,6 +1,6 @@
 use anyhow::{anyhow, Context, Result};
 use ed25519_dalek::{Signer as _, Verifier as _};
-use fips204::traits::{SerDes, Signer, Verifier};
+use fips204::traits::{KeyGen, SerDes, Signer, Verifier};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -208,7 +208,10 @@ pub(crate) fn verify_signature(
             Ok(key.verify(message, &signature).is_ok())
         }
         SignatureAlgorithm::MlDsa44 => {
-            let key = fips204::ml_dsa_44::PublicKey::try_from_bytes(public_key)
+            let key_bytes: [u8; fips204::ml_dsa_44::PK_LEN] = public_key
+                .try_into()
+                .map_err(|_| anyhow!("invalid ML-DSA-44 public key length"))?;
+            let key = fips204::ml_dsa_44::PublicKey::try_from_bytes(key_bytes)
                 .map_err(|_| anyhow!("invalid ML-DSA-44 public key"))?;
             let signature: [u8; fips204::ml_dsa_44::SIG_LEN] = signature
                 .try_into()
@@ -216,7 +219,10 @@ pub(crate) fn verify_signature(
             Ok(key.verify(message, &signature, &[]))
         }
         SignatureAlgorithm::MlDsa65 => {
-            let key = fips204::ml_dsa_65::PublicKey::try_from_bytes(public_key)
+            let key_bytes: [u8; fips204::ml_dsa_65::PK_LEN] = public_key
+                .try_into()
+                .map_err(|_| anyhow!("invalid ML-DSA-65 public key length"))?;
+            let key = fips204::ml_dsa_65::PublicKey::try_from_bytes(key_bytes)
                 .map_err(|_| anyhow!("invalid ML-DSA-65 public key"))?;
             let signature: [u8; fips204::ml_dsa_65::SIG_LEN] = signature
                 .try_into()
@@ -224,7 +230,10 @@ pub(crate) fn verify_signature(
             Ok(key.verify(message, &signature, &[]))
         }
         SignatureAlgorithm::MlDsa87 => {
-            let key = fips204::ml_dsa_87::PublicKey::try_from_bytes(public_key)
+            let key_bytes: [u8; fips204::ml_dsa_87::PK_LEN] = public_key
+                .try_into()
+                .map_err(|_| anyhow!("invalid ML-DSA-87 public key length"))?;
+            let key = fips204::ml_dsa_87::PublicKey::try_from_bytes(key_bytes)
                 .map_err(|_| anyhow!("invalid ML-DSA-87 public key"))?;
             let signature: [u8; fips204::ml_dsa_87::SIG_LEN] = signature
                 .try_into()
