@@ -1,5 +1,7 @@
+import * as Moq from "@moq/net";
 import { BlobReader } from "./io.js";
-import { formatDuration, selected, timestampFromMicros } from "../core/tracks.js";
+import { timestampFromMicros } from "./moq.js";
+import { formatDuration, selected } from "../core/tracks.js";
 import {
 	readContainer,
 	loadEntries,
