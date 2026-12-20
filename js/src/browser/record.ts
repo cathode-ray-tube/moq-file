@@ -8,6 +8,17 @@ import {
 	type Metadata,
 	type SectionDescriptor,
 } from "../core/container.js";
+async function readExact(
+	reader: RandomAccessReader,
+	offset: number,
+	length: number,
+): Promise<Uint8Array> {
+	const bytes = await reader.read(offset, length);
+	if (bytes.byteLength !== length) {
+		throw new Error("truncated container");
+	}
+	return bytes;
+};
 import { catalogTrackNames, selected } from "../core/tracks.js";
 import {
 	BlobSink,
@@ -23,6 +34,11 @@ export type BrowserRecordOptions = {
 	include?: string[];
 	exclude?: string[];
 	signal: AbortSignal;
+	algorithm?: SignatureAlgorithm;
+	/** A 64-character hex seed, or the contents of a labeled seed file. */
+	seed?: string;
+	/** Read an existing seed file, or persist a newly generated seed to it. */
+	seedFileHandle?: FileSystemFileHandle;
 };
 
 export type BrowserRecordFileOptions = BrowserRecordOptions & {
@@ -40,6 +56,71 @@ type RecordingSections = {
 	tracks: RecordingTrack[];
 	tempDirectory: OpfsTempDirectory;
 };
+
+function parseSeed(input: string, algorithm: SignatureAlgorithm): Uint8Array {
+	const trimmed = input.trim();
+	const newline = trimmed.indexOf("\n");
+	let seedHex = trimmed;
+
+	if (newline >= 0) {
+		const label = trimmed.slice(0, newline).trim().replace(/\r$/, "");
+		if (label !== algorithm) {
+			throw new Error(`seed algorithm label "${label}" does not match "${algorithm}"`);
+		}
+		seedHex = trimmed.slice(newline + 1).trim();
+	}
+
+	if (!/^[0-9a-fA-F]{64}$/.test(seedHex)) {
+		throw new Error("signing seed must contain exactly 64 hexadecimal characters");
+	}
+
+	return Uint8Array.from(
+		seedHex.match(/.{2}/g)!.map((byte) => Number.parseInt(byte, 16)),
+	);
+}
+
+async function getSigningSeed(
+	options: BrowserRecordOptions,
+): Promise<Uint8Array | undefined> {
+	if (!options.algorithm) {
+		if (options.seed !== undefined || options.seedFileHandle) {
+			throw new Error("a signing algorithm is required when supplying a seed");
+		}
+		return undefined;
+	}
+
+	if (options.seed !== undefined && options.seedFileHandle) {
+		throw new Error("supply either seed or seedFileHandle, not both");
+	}
+	if (options.seed !== undefined) return parseSeed(options.seed, options.algorithm);
+
+	if (options.seedFileHandle) {
+		const existing = await options.seedFileHandle.getFile();
+		const contents = await existing.text();
+		if (contents.trim()) return parseSeed(contents, options.algorithm);
+
+		const seed = new Uint8Array(32);
+		if (!globalThis.crypto?.getRandomValues) {
+			throw new Error("cryptographically secure random number generation is unavailable");
+		}
+		globalThis.crypto.getRandomValues(seed);
+
+		const writable = await options.seedFileHandle.createWritable();
+		try {
+			await writable.write(`${options.algorithm}\n${Array.from(seed, (b) =>
+				b.toString(16).padStart(2, "0"),
+			).join("")}\n`);
+			await writable.close();
+		} catch (error) {
+			await writable.abort(error);
+			throw error;
+		}
+		return seed;
+	}
+
+	throw new Error("signing requires seed or seedFileHandle");
+}
+
 
 function waitForAbort(signal: AbortSignal): Promise<void> {
 	if (signal.aborted) return Promise.resolve();
@@ -61,6 +142,7 @@ async function writeSingleFrame(
 async function finalizeContainer(
 	sections: RecordingSections,
 	sink: ByteSink,
+	signing?: { algorithm: SignatureAlgorithm; seed: Uint8Array },
 ): Promise<void> {
 	const orderedSections: Array<{
 		name: string;
@@ -101,21 +183,46 @@ async function finalizeContainer(
 	});
 
 	const metadata: Metadata = {
-		container_version: 2,
+		container_version: CONTAINER_VERSION,
 		catalog_format: "hang-catalog-frames",
 		catalog,
 		tracks,
 	};
 
 	try {
-		await sink.write(encodeContainerHeader(metadata));
+				const header = encodeContainerHeader(metadata);
+		await sink.write(header);
 
 		for (const section of orderedSections) {
 			await section.file.copyTo(sink);
 		}
 
-		await sink.write(encodeContainerTrailer());
+		const headerHash = await hashBytes("header-metadata", 0, header);
+		const hashes = [headerHash];
+
+		let absoluteOffset = header.byteLength;
+		for (const section of orderedSections) {
+			await section.file.close();
+			const file = await section.file.handle.getFile();
+			const bytes = new Uint8Array(await file.arrayBuffer());
+			hashes.push(await hashBytes(section.name, absoluteOffset, bytes));
+			absoluteOffset += bytes.byteLength;
+		}
+
+		const root = await merkleRoot(hashes);
+		const manifest: IntegrityManifest = {
+			sections: hashes,
+			merkle_root: Array.from(root, (byte) =>
+				byte.toString(16).padStart(2, "0"),
+			).join(""),
+			...(signing
+				? { signature: await signRoot(signing.algorithm, signing.seed, root) }
+				: {}),
+		};
+
+		await sink.write(encodeContainerTrailer(manifest));
 		await sink.close();
+
 	} catch (error) {
 		try {
 			await sink.abort?.(error);
