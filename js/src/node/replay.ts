@@ -2,7 +2,12 @@ import * as Moq from "@moq/net";
 import path from "node:path";
 import { formatDuration, selected } from "../core/tracks.js";
 import { NodeFileReader } from "./io.js";
-import { readContainer, loadEntries, readFramePayload } from "../core/container.js";
+import {
+	readContainer,
+	loadEntries,
+	readFramePayload,
+	type ReplayOptions as ContainerReplayOptions,
+} from "../core/container.js";
 import { timestampFromMicros } from "./moq.js";
 
 export type ReplayOptions = {
@@ -11,6 +16,8 @@ export type ReplayOptions = {
 	broadcastName?: string;
 	include?: string[];
 	exclude?: string[];
+	verify?: boolean;
+	publicKey?: ContainerReplayOptions["publicKey"];
 };
 
 export async function replay(options: ReplayOptions): Promise<void> {
@@ -20,7 +27,11 @@ export async function replay(options: ReplayOptions): Promise<void> {
 	let route: any;
 
 	try {
-		const container = await readContainer(reader);
+		const container = await readContainer(reader, {
+			verify: options.verify,
+			publicKey: options.publicKey,
+		});
+
 		const routeName =
 			options.broadcastName ??
 			path.basename(options.file).replace(/\.[^.]+$/, "") ??
@@ -137,7 +148,10 @@ export async function replay(options: ReplayOptions): Promise<void> {
 
 		const results = await Promise.allSettled(tasks);
 		const errors = results
-			.filter((result): result is PromiseRejectedResult => result.status === "rejected")
+			.filter(
+				(result): result is PromiseRejectedResult =>
+					result.status === "rejected",
+			)
 			.map((result) => result.reason);
 
 		if (errors.length > 0) {
@@ -158,3 +172,4 @@ export async function replay(options: ReplayOptions): Promise<void> {
 		}
 	}
 }
+
