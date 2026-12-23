@@ -24,7 +24,19 @@
 
 ## Getting started
 
-`moq-file` is published on [crates.io](https://crates.io/crates/moq-file). The binary can be installed from there.  Alternatively, to build: 
+`moq-file` is published on [crates.io](https://crates.io/crates/moq-file). Install the binary with:
+
+```bash
+cargo install moq-file
+```
+
+Cargo usually installs binaries in `~/.cargo/bin`. Make sure that directory is on your `PATH`, then check the installation:
+
+```bash
+moq-file --help
+```
+
+Alternatively, build it from the repository.
 
 ### 1. Clone the repository
 
@@ -39,29 +51,93 @@ cd moq-file/rs
 cargo build --release
 ```
 
+Run the following commands from the `rs` directory. The examples use `cargo run --release --`. You can also run the compiled binary directly with `target/release/moq-file`.
+
 ### 3. Record a broadcast
 
 ```bash
 cargo run --release -- record <relay-url> <broadcast-name>
 ```
 
-Replace the placeholders with your relay URL and broadcast name. By default, the recording is saved under `recordings/`. To choose a different output file:
+Replace `<relay-url>` with the address of your MoQ relay and `<broadcast-name>` with the name of the broadcast you want to record. The relay must be reachable, and the broadcast must be available on it.
+
+By default, the recording is saved under `recordings/` with a filename derived from the broadcast name. To choose a different output file:
 
 ```bash
 cargo run --release -- record <relay-url> <broadcast-name> \
   --output recordings/output.moq
 ```
 
-Press **Ctrl-C** to stop recording and finalize the file.
+To record only selected tracks, use `--include-track` and `--exclude-track`. Track names must match the catalog exactly. You can repeat either option:
+
+```bash
+cargo run --release -- record <relay-url> <broadcast-name> \
+  --include-track audio \
+  --include-track video \
+  --exclude-track video-low
+```
+
+To sign the recording, specify a signing algorithm. Supported algorithms are `ed25519`, `mldsa44`, `mldsa65`, and `mldsa87`:
+
+```bash
+cargo run --release -- record <relay-url> <broadcast-name> \
+  --output recordings/output.moq \
+  --signing-algorithm ed25519
+```
+
+You can optionally provide a seed as a 64-character hexadecimal value or as a path to a labeled seed file:
+
+```bash
+cargo run --release -- record <relay-url> <broadcast-name> \
+  --output recordings/output.moq \
+  --signing-algorithm ed25519 \
+  --signing-seed <seed-or-file>
+```
+
+`--signing-seed` requires `--signing-algorithm`.
+
+Press **Ctrl-C** to stop recording. Wait for the saved-recording message while the file is finalized.
 
 ### 4. Replay a recording
 
 ```bash
 cargo run --release -- replay <relay-url> recordings/output.moq
 ```
-Replay publishes the catalog and recorded tracks to the relay. By default, the replay broadcast name is derived from the file name; set one with `--broadcast-name` if needed.
 
-For track filters and more details, see [`README.md`](https://github.com/cathode-ray-tube/moq-file/blob/main/rs/README.md)
+Replay verifies section hashes and any signature by default, then publishes the catalog and recorded tracks to the relay while preserving their recorded timing.
+
+By default, the replay broadcast name is derived from the file’s name. Set it explicitly with `--broadcast-name` if needed:
+
+```bash
+cargo run --release -- replay <relay-url> recordings/output.moq \
+  --broadcast-name output.replay
+```
+
+To provide a trusted public key as hexadecimal bytes:
+
+```bash
+cargo run --release -- replay <relay-url> recordings/output.moq \
+  --public-key <hex-public-key>
+```
+
+Verification is enabled by default. To disable it, use:
+
+```bash
+cargo run --release -- replay <relay-url> recordings/output.moq \
+  --verify false
+```
+
+`--public-key` requires verification to be enabled, so it cannot be used with `--verify false`.
+
+To replay only selected tracks, use the same repeatable track filters:
+
+```bash
+cargo run --release -- replay <relay-url> recordings/output.moq \
+  --include-track video \
+  --exclude-track video-low
+```
+
+For additional options and details, see [`rs/README.md`](https://github.com/cathode-ray-tube/moq-file/blob/main/rs/README.md).
 
 ## File layout
 
