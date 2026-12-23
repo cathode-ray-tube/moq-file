@@ -1,6 +1,6 @@
 # @cathode-ray-tube/moq-file
 
-JavaScript and TypeScript APIs for recording and replaying MoQ broadcasts using the `MOQFILE` container format, version 3. Recordings include integrity hashes and a Merkle root; browser recordings can also be signed.
+JavaScript and TypeScript APIs for recording and replaying MoQ broadcasts using the `MOQFILE` container format, version 3. Recordings include integrity hashes and a Merkle root; browser and Node.js recordings can also be signed.
 
 ## Installation
 
@@ -142,7 +142,7 @@ await replay({
 
 For a long-running process, connect the abort controller to your application's shutdown handling.
 
-Node.js `RecordOptions` support `relayUrl`, `broadcastName`, `output`, optional `include` and `exclude` track filters, and `signal`.
+Node.js `RecordOptions` support `relayUrl`, `broadcastName`, `output`, optional `include` and `exclude` track filters, and `signal`. To sign a recording, also provide `algorithm` and `seed`; see [Signing and verification](#signing-and-verification).
 
 Node.js `ReplayOptions` support `relayUrl`, `file`, optional `broadcastName`, `include` and `exclude` track filters, and the verification options below. If `broadcastName` is omitted, replay derives the name from the file name.
 
@@ -173,6 +173,23 @@ await recordToFile({
 The seed is exactly 32 bytes, represented by 64 hexadecimal characters. `seed` may contain just the hexadecimal seed, or a labeled seed file's contents: the algorithm name on the first line and the seed on the next line. The label must match `algorithm`.
 
 Use `seedFileHandle` to read an existing seed file or to persist a newly generated seed. If the selected file is empty, recording generates a cryptographically random 32-byte seed and writes the algorithm label and seed to that file. Supply either `seed` or `seedFileHandle`, not both. A signing algorithm is required when supplying a seed; if an algorithm is selected, a seed or seed file handle is required.
+
+### Node.js recording signatures
+
+Node.js recording can sign a container by setting `algorithm` and providing `seed`:
+
+```ts
+await record({
+  relayUrl: "https://relay.example",
+  broadcastName: "example-broadcast",
+  output: "./recording.moq",
+  signal: controller.signal,
+  algorithm: "ed25519",
+  seed: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+});
+```
+
+The seed is exactly 32 bytes, represented by 64 hexadecimal characters. It may contain just the hexadecimal seed, or a labeled seed file's contents: the algorithm name on the first line and the seed on the next line. The label must match `algorithm`. Node.js recording does not generate or persist a seed; provide one using the `seed` option. A signing algorithm is required when supplying a seed, and a seed is required when selecting an algorithm.
 
 Keep signing seeds secure. Anyone with a seed can create signatures using its corresponding key.
 
