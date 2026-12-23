@@ -13,7 +13,9 @@ import {
 	CONTAINER_VERSION,
 	hashBytes,
 	merkleRoot,
+	signRoot,
 	type IntegrityManifest,
+	type SignatureAlgorithm,
 } from "../core/integrity.js";
 import { catalogTrackNames, safeComponent, selected } from "../core/tracks.js";
 import { NodeFileSink } from "./io.js";
@@ -26,6 +28,9 @@ export type RecordOptions = {
 	include?: string[];
 	exclude?: string[];
 	signal: AbortSignal;
+	algorithm?: SignatureAlgorithm;
+	/** A 64-character hex seed, or the contents of a labeled seed file. */
+	seed?: string;
 };
 
 type RecordingTrack = {
@@ -33,6 +38,32 @@ type RecordingTrack = {
 	indexPath: string;
 	framesPath: string;
 };
+
+function parseSeed(input: string, algorithm: SignatureAlgorithm): Uint8Array {
+	const trimmed = input.trim();
+	const newline = trimmed.indexOf("\n");
+	let seedHex = trimmed;
+
+	if (newline >= 0) {
+		const label = trimmed.slice(0, newline).trim().replace(/\r$/, "");
+		if (label !== algorithm) {
+			throw new Error(
+				`seed algorithm label "${label}" does not match "${algorithm}"`,
+			);
+		}
+		seedHex = trimmed.slice(newline + 1).trim();
+	}
+
+	if (!/^[0-9a-fA-F]{64}$/.test(seedHex)) {
+		throw new Error(
+			"signing seed must contain exactly 64 hexadecimal characters",
+		);
+	}
+
+	return Uint8Array.from(
+		seedHex.match(/.{2}/g)!.map((byte) => Number.parseInt(byte, 16)),
+	);
+}
 
 async function writeSingleFrame(
 	filePath: string,
@@ -81,6 +112,7 @@ async function finalizeContainer(
 	outputPath: string,
 	catalogPath: string,
 	tracks: RecordingTrack[],
+	signing?: { algorithm: SignatureAlgorithm; seed: Uint8Array },
 ): Promise<void> {
 	const sections: Array<{ name: string; path: string }> = [
 		{ name: "catalog", path: catalogPath },
@@ -154,6 +186,15 @@ async function finalizeContainer(
 			merkle_root: Array.from(root, (byte) =>
 				byte.toString(16).padStart(2, "0"),
 			).join(""),
+			...(signing
+				? {
+						signature: await signRoot(
+							signing.algorithm,
+							signing.seed,
+							root,
+						),
+					}
+				: {}),
 		};
 
 		await sink.write(encodeContainerTrailer(manifest));
@@ -175,6 +216,22 @@ function waitForAbort(signal: AbortSignal): Promise<void> {
 export async function record(options: RecordOptions): Promise<void> {
 	const include = options.include ?? [];
 	const exclude = options.exclude ?? [];
+
+	if (options.seed !== undefined && !options.algorithm) {
+		throw new Error("a signing algorithm is required when supplying a seed");
+	}
+	if (options.algorithm && options.seed === undefined) {
+		throw new Error("signing requires a seed");
+	}
+
+	const signing =
+		options.algorithm && options.seed !== undefined
+			? {
+					algorithm: options.algorithm,
+					seed: parseSeed(options.seed, options.algorithm),
+				}
+			: undefined;
+
 	const url = new URL(options.relayUrl);
 	const origin = new Moq.Origin.Producer();
 
@@ -303,7 +360,12 @@ export async function record(options: RecordOptions): Promise<void> {
 			);
 		}
 
-		await finalizeContainer(options.output, catalogPath, trackFiles);
+		await finalizeContainer(
+			options.output,
+			catalogPath,
+			trackFiles,
+			signing,
+		);
 		console.log(`Saved recording: ${options.output}`);
 	} finally {
 		try {
